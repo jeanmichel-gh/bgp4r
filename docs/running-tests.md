@@ -21,7 +21,7 @@ amounts. Measured 2026-11-03:
 |---|---|---:|---|---|
 | unit | Ruby | 206 | 21s | `ruby test/run_unit.rb` |
 | functional | a loopback socket | 38 | 18s | one file at a time, below |
-| lab | gobgpd, FRR, Docker or root | 50 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
+| lab | gobgpd, FRR, Docker or root | 51 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
 
 **The first two tiers together are under a minute and need nothing
 installed.** That is worth knowing before reaching for a lab test.
@@ -105,7 +105,7 @@ Getting a session up and keeping it.
 | `rpki-fault-matrix` | 2 | 2 | 1 | BGP::Fault::RTR and the RTR behaviours against bgp4rd's RTR client and FRR's bgpd, and what each answered |
 | `bmp-daemon` | 3 | 1 | 1 | bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, the Adj-RIB-In as received, each UPDATE, a Peer Down with its reason, stats and a Termination |
 | `llgr` | 8 | 1 | 1 | long_lived_graceful_restart: the LLGR period after a peer restarts, LLGR_STALE and NO_LLGR, the llgr_stale step and the export rule, in the RIB and the VPN, EVPN, BGP-LS and unreachability tables |
-| `graceful-restart` | 12 | 1 | 1 | graceful_restart on a neighbor: a helper, keeping a restarting peer's routes stale until its End-of-RIB, its Restart Time or stale_time; RFC 8538's N bit and Hard Reset |
+| `graceful-restart` | 12 | 1 | 2 | graceful_restart on a neighbor: a helper, keeping a restarting peer's routes stale until its End-of-RIB, its Restart Time or stale_time; RFC 8538's N bit and Hard Reset |
 | `gtsm` | 1 | 1 | 0 | ttl_security on a neighbor: GTSM, sent at TTL 255, dropped below 256 - hops |
 | `tcp-md5` | 1 | 1 | 1 | password on a neighbor: TCP MD5, every segment signed, a missing or wrong digest dropped |
 | `tcp-ao` | 1 | 1 | 1 | tcp_ao on a neighbor: TCP-AO keys, every segment signed, the first key the one a session starts on |
@@ -496,6 +496,7 @@ graceful_restart on a neighbor: a helper, keeping a restarting peer's routes sta
 - Read first: `docs/daemon.md`
 - 12 unit files, 1 functional
 - lab:
+  - `gr_lab_topology_test`
   - `graceful_restart_frr_test`, needs frr
 
 ```
@@ -1220,5 +1221,5 @@ test file has to be tagged before the suite is green again, which is
 the same arrangement `test/unit/lab_groups_test.rb` has with the CI
 matrix.
 
-294 of 294 test files are tagged. The
+295 of 295 test files are tagged. The
 remainder, if any, is what the guard names.

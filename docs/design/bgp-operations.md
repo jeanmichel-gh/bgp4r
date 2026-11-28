@@ -1876,6 +1876,28 @@ them, they run on ospflab under the "Sharing ospflab" rules: branch
 images as `NAME:SHORTSHA` through `vm-build`, an entry in
 `~/vm-changes.md`, the lock for a gate.
 
+As built, `gr-lab`, 2026-11-28:
+
+- The four nodes of the table, `r1` to `r2` with `password` and
+  `ttl_security: 1`, `r1` to `r3` with `tcp_ao`, and `r3` listing LLGR so
+  `r1` sends it LLGR_STALE routes (RFC 9494 section 4.3).
+- `gate.sh` checks the sessions and their protections; FRR's bgpd
+  killed, `r1` keeping its route `stale: restart` and `r3`'s count of
+  updates from `r1` not moving; `s1`'s `llgr_long_restart` with `away:
+  12` against a Restart Time of 5 s, `r1` going from `restart` to
+  `long_lived` and `r3` reading 65535:6; route refresh both ways. It
+  runs in `capture.yml`, and passed five runs in a row on ospflab.
+- Three scenarios, `sessions-up`, `frr-restart` (a pause in which a
+  person kills bgpd) and `route-refresh`, all passed through routescope
+  on ospflab. `s1`'s behaviours wait for routescope's `bgp:` step to send
+  `behaviour`, which `bgp-operations-views.md` brings.
+- FRR needs `bgp graceful-restart preserve-fw-state`, which sets F when
+  bgpd comes back, and watchfrr started with short restart intervals:
+  at its defaults the wait between restarts reached 150 s by the third
+  kill. The image's `docker-start` ignores `watchfrr_options`, so the
+  topology runs watchfrr itself.
+- routescope's CI lane for it is routescope's change, after this one.
+
 ## Measurements
 
 On ospflab, 2026-11-25, kernel 7.0.0-43-generic, aarch64.
