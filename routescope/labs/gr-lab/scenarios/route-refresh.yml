@@ -1,0 +1,37 @@
+# A scenario for routescope's Scenarios panel: route refresh both ways
+# between r1 and FRR (RFC 2918, RFC 7313). A refresh resends routes and
+# resets nothing, so both sessions stay up and r3 keeps r2's route.
+# gate.sh checks the counts of requests on each side.
+name: Route refresh
+description: >-
+  FRR asks r1 for its routes again, with `clear bgp soft in`, and r1
+  answers with BoRR, the routes and EoRR (RFC 7313). Then r1 asks FRR,
+  with peer.refresh. The session stays Established through both, and r3
+  keeps r2's route.
+timeout: 180
+
+steps:
+  - expect: { bgp_session: { node: r1, peer: 10.0.12.2, state: established } }
+    within: 90
+  - expect: { bgp_prefix: { node: r3, prefix: 10.255.0.2/32 } }
+    within: 30
+
+  - mark: FRR asks r1
+  - vtysh: clear bgp 10.0.12.1 soft in
+    node: r2
+  - mark: r1 asks FRR
+  - bgp: peer.refresh
+    node: r1
+    peer: 10.0.12.2
+  - sleep: 3
+  - expect: { bgp_session: { node: r1, peer: 10.0.12.2, state: established } }
+  - expect: { bgp_session: { node: r2, peer: 10.0.12.1, state: established } }
+  - expect: { bgp_prefix: { node: r3, prefix: 10.255.0.2/32 } }
+  - pause: >-
+      Each side counted the other's request: r1's show.peers row for
+      10.0.12.2 has `refresh`, what it received, sent and answered, and
+      FRR's neighbor detail counts route refreshes.
+    for: 30
+    shell:
+      - { node: r1, run: bgp4r-cli show.peers }
+      - { node: r2, terminal: cli, run: show bgp neighbor 10.0.12.1 }

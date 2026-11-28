@@ -436,7 +436,7 @@ module Features
                    rib/evpn_table_test rib/vrf_ce_table_test daemon/link_state_table_test daemon/unreachability_test
                    neighbor/neighbor_test daemon/refresh_test daemon/control_test],
       :functional => %w[graceful_restart_test],
-      :lab   => %w[graceful_restart_frr_test],
+      :lab   => %w[graceful_restart_frr_test gr_lab_topology_test],
     },
 
     'graceful-restart-faults' => {

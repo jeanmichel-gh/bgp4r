@@ -1,0 +1,29 @@
+# s1, a bgp4r-sim in AS 65004: the speaker that restarts on a script.
+# gate.sh asks it through its HTTP API for a route, then for a
+# behaviour from BGP::Fault::BEHAVIOURS, `llgr_long_restart`: it drops
+# the session with no NOTIFICATION, stays away past its Restart Time,
+# and comes back before the end of its Long-Lived Stale Time.
+#
+# Its GR capability says a Restart Time of 5 s, and its LLGR one an LLST
+# of 120 s, each for IPv4 unicast with F set. bgp4r's docs/daemon.md,
+# "An llgr_ behaviour", has the rest.
+#
+# `api:` binds the loopback, which routescope's Drivers::Bgp4rSim
+# reaches with docker exec.
+router_id: 10.255.0.4
+as: 65004
+api: 127.0.0.1:8080
+log_level: info
+local_address: 10.0.14.2
+
+neighbors:
+  - address: 10.0.14.1
+    as: 65001
+    description: r1
+    connect: true
+    hold_time: 30
+    capabilities:
+      - as4_byte
+      - route_refresh
+      - graceful_restart: [0, 5, [1, 1, 128]]
+      - llgr: [1, 1, 128, 120]

@@ -1,0 +1,32 @@
+# A scenario for routescope's Scenarios panel: FRR restarts and r1
+# helps (RFC 4724). The restart is a person's to make, from r2's shell:
+# routescope has no step that kills a daemon. gate.sh makes the same
+# restart and checks r1's stale mark and r3's update count, which no
+# condition reads yet.
+name: FRR restarts, r1 helps
+description: >-
+  r2's bgpd is killed and watchfrr starts it again. r1 keeps r2's route
+  while r2 is away and takes it fresh again at End-of-RIB, so r3, which
+  reads r1, holds it the whole time.
+timeout: 300
+
+steps:
+  - expect: { bgp_session: { node: r1, peer: 10.0.12.2, state: established } }
+    within: 90
+  - expect: { bgp_prefix: { node: r3, prefix: 10.255.0.2/32 } }
+    within: 30
+
+  - mark: r2's bgpd killed
+  - pause: >-
+      Kill r2's bgpd, and watch r1 keep its route. watchfrr starts bgpd
+      again within a few seconds. In r1's shell, show.peers says
+      `graceful_restart` `restarting` while r2 is away, and show.rib
+      marks 10.255.0.2/32 `stale: restart`. Resume once you have killed it.
+    shell:
+      - { node: r2, run: pkill -9 bgpd }
+      - { node: r1, run: [bgp4r-cli show.peers, bgp4r-cli show.rib] }
+  - expect: { bgp_prefix: { node: r3, prefix: 10.255.0.2/32 } }
+  - expect: { bgp_session: { node: r1, peer: 10.0.12.2, state: established } }
+    within: 60
+  - expect: { bgp_prefix: { node: r3, prefix: 10.255.0.2/32, as_path: '65001 65002' } }
+    within: 30

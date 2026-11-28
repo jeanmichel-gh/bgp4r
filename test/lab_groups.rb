@@ -196,6 +196,7 @@ module LabGroups
       fwd_lab_netns_test
       fwd_lab_topology_test
       generate_test
+      gr_lab_topology_test
       log_level_test
       routegen_loopback_test
       rr_lab_topology_test

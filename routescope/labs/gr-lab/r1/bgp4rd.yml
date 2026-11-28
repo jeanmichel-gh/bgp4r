@@ -1,0 +1,55 @@
+# r1, a bgp4rd in AS 65001: the graceful restart and long-lived
+# graceful restart helper of every session (RFC 4724, RFC 9494), and the
+# router whose behaviour the lab shows. bgp4r's docs/daemon.md is the
+# guide to each key.
+#
+# r2 (FRR) and s1 (bgp4r-sim) are the speakers that restart. r1 keeps
+# their routes stale while they are away, so r3, which reads r1, sees no
+# withdrawal; past the Restart Time it keeps them as LLGR_STALE.
+#
+# Each session runs one of P8's session protections:
+#   r2  TCP MD5 (`password`) and GTSM (`ttl_security`)
+#   r3  TCP-AO (`tcp_ao`)
+router_id: 10.255.0.1
+as: 65001
+log_level: info
+
+neighbors:
+  - address: 10.0.12.2
+    as: 65002
+    description: r2
+    connect: true
+    retry: 2
+    capabilities: [as4_byte, route_refresh]
+    password: gr-lab-md5
+    ttl_security: 1
+    graceful_restart: true
+    long_lived_graceful_restart: {}
+
+  - address: 10.0.13.2
+    as: 65003
+    description: r3
+    connect: true
+    retry: 2
+    capabilities: [as4_byte, route_refresh]
+    tcp_ao:
+      keys:
+        - { send_id: 1, recv_id: 1, key: gr-lab-ao }
+    graceful_restart: true
+    long_lived_graceful_restart: {}
+
+  # s1 dials.
+  - address: 10.0.14.2
+    as: 65004
+    description: s1
+    capabilities: [as4_byte, route_refresh]
+    graceful_restart: true
+    long_lived_graceful_restart: {}
+
+# A Loc-RIB, and export with no policy, so r1 passes on what it learns:
+# what r3 reads is r1's decision.
+rib: true
+export: {}
+
+originate:
+  - prefixes: [10.255.0.1/32]

@@ -1,0 +1,24 @@
+# r3, a bgp4rd in AS 65003 that watches: it reads what r1 tells it, so
+# a route r1 keeps through a restart is one r3 never sees withdrawn.
+# It lists LLGR toward r1, so r1 sends it the routes it keeps past the
+# Restart Time, with LLGR_STALE (RFC 9494 section 4.3).
+#
+# The session is r1's to dial, and carries TCP-AO (RFC 5925): the same
+# key, SendID and RecvID as r1's.
+router_id: 10.255.0.3
+as: 65003
+log_level: info
+
+neighbors:
+  - address: 10.0.13.1
+    as: 65001
+    description: r1
+    capabilities: [as4_byte, route_refresh]
+    tcp_ao:
+      keys:
+        - { send_id: 1, recv_id: 1, key: gr-lab-ao }
+    graceful_restart: true
+    long_lived_graceful_restart: {}
+
+originate:
+  - prefixes: [10.255.0.3/32]

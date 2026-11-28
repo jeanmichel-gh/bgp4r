@@ -6,7 +6,7 @@ name: Capture
 # routescope's BGP driver commands, to the job log. Runs on demand, and on
 # a push that changes the lab or this file.
 #
-# It is also the one place bgp4r-lab, rr-lab, fwd-lab and bfd-frr-lab are deployed
+# It is also the one place bgp4r-lab, rr-lab, fwd-lab, bfd-frr-lab and gr-lab are deployed
 # at all, so a lab that does not come up fails here first. One job per
 # lab, each on its own runner.
 on:
@@ -122,3 +122,30 @@ jobs:
         run: |
           for n in bgp frr; do echo "--- $n"; docker logs --tail 80 clab-bfd-frr-lab-$n 2>&1 || true; done
           docker exec clab-bfd-frr-lab-bgp cat /var/log/bfdd4r.log 2>&1 | tail -40 || true
+
+  # gr-lab, graceful restart and long-lived graceful restart with bgp4rd
+  # r1 as the helper, against FRR 10.7.1 and bgp4r-sim, r3 reading r1.
+  # Its gate.sh restarts FRR's bgpd and runs s1's llgr_long_restart, and
+  # checks what r1 keeps and what r3 sees; then route refresh both ways.
+  # r1's sessions carry TCP MD5, GTSM and TCP-AO.
+  gr-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # bfd4r, the lab-node image's build context: a sibling checkout.
+      - run: git clone -q --depth 1 https://github.com/jeanmichel-gh/bfd4r ../bfd4r
+      - name: containerlab and images
+        run: |
+          bash -c "$(curl -sL https://get.containerlab.dev)"
+          docker pull -q quay.io/frrouting/frr:10.7.1
+          lab/bases.sh Dockerfile
+          docker build -q --target lab-node --build-context bfd4r=../bfd4r -t bgp4r-lab:latest .
+      - name: gr-lab up
+        run: sudo containerlab deploy -t routescope/labs/gr-lab/gr-lab.clab.yml
+      - name: gate
+        run: bash routescope/labs/gr-lab/gate.sh
+      - name: logs on failure
+        if: failure()
+        run: |
+          for n in r1 r2 r3 s1; do echo "--- $n"; docker logs --tail 80 clab-gr-lab-$n 2>&1 || true; done
