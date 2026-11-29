@@ -49,8 +49,24 @@ class TestDaemonBmp < Test::Unit::TestCase
     refused({ 'stations' => [{ 'address' => '127.0.0.1', 'port' => 0 }] }, /port 0 is not 1 to 65535/)
     refused({ 'stations' => [{ 'address' => '127.0.0.1', 'retry' => 'soon' }] }, /\Abmp: /)
     refused({ 'stations' => [{ 'address' => '127.0.0.1' }, { 'address' => '127.0.0.1', 'port' => 5000 }] }, /listed twice/)
-    refused(ok.merge('monitor' => %w[pre_policy loc_rib]), /monitor loc_rib: this bgp4rd monitors pre_policy only/)
+    refused(ok.merge('monitor' => %w[pre_policy loc_rib]), /monitor loc_rib: this bgp4rd monitors pre_policy, post_policy only/)
+    refused(ok.merge('monitor' => []), /at least one view/)
+    assert_equal(%w[post_policy], M.check(ok.merge('monitor' => %w[post_policy]))['monitor'])
     refused(ok.merge('stats_interval' => 0), /stats_interval 0.0 is not positive/)
+  end
+
+  # Section 2: the post-policy view is what policy left, which needs
+  # the table; rib: true, or a key that builds it, as rpki: does.
+  def test_post_policy_needs_the_table
+    e = assert_raise(ArgumentError) do
+      BGP::Daemon::Speaker.new('as' => 65_000, 'router_id' => '10.0.0.3', 'neighbors' => [],
+                               'bmp' => ok.merge('monitor' => %w[post_policy]))
+    end
+    assert_match(/bmp: monitor post_policy needs the RIB: add rib: true/, e.message)
+    s = BGP::Daemon::Speaker.new('as' => 65_000, 'router_id' => '10.0.0.3', 'neighbors' => [], 'rib' => true,
+                                 'bmp' => ok.merge('monitor' => %w[pre_policy post_policy]))
+    assert_equal([true, true], [s.bmp.pre?, s.bmp.post?])
+    assert_equal([true, false], [monitor.pre?, monitor.post?], 'pre_policy by default')
   end
 
   def test_a_bad_key_stops_bgp4rd_at_start
@@ -187,6 +203,137 @@ class TestDaemonBmp < Test::Unit::TestCase
                   { :path_attributes => { :origin => :igp, :as_path => { :sequence => [65_001] },
                                           :mp_reach => { :safi => 1, :afi => 2, :nlris => '2001:db8:1::/48', :nexthop => ['2001:db8::1'] } } },
                   {}, { :path_attributes => { :mp_unreach => { :safi => 1, :afi => 2, :nlris => [] } } }], got)
+  end
+
+  # A monitor of both views on a speaker with a table, one peer up, and
+  # a station whose queue the test reads.
+  def post_monitor(monitor = %w[pre_policy post_policy])
+    speaker = BGP::Daemon::Speaker.new('as' => 65_000, 'router_id' => '10.0.0.3', 'neighbors' => [], 'rib' => true)
+    m = BGP::Daemon::BmpMonitor.new(speaker, ok.merge('monitor' => monitor), :clock => -> { T0 })
+    m.watch_imports
+    p = up_peer(m)
+    st = m.stations.first
+    st.queue = Queue.new
+    [speaker.rib, m, p, st.queue]
+  end
+
+  RIB_PEER = BGP::Rib::Peer.new(address: '192.0.2.1', remote_as: 65_001, router_id: '10.0.0.1', local_as: 65_000)
+
+  def rib_route(prefix, *extra)
+    nh = prefix.include?(':') ? BGP::Mp_reach.new(:afi => 2, :safi => 1, :nexthop => ['2001:db8::1'], :nlris => [prefix]) :
+                                BGP::Next_hop.new('192.0.2.1')
+    BGP::Rib::Route.new(prefix, BGP::Path_attribute.new(BGP::Origin.new, BGP::As_path.new(65_001), nh, *extra), RIB_PEER)
+  end
+
+  # What waits in the station's queue, read.
+  def sent(queue, info)
+    out = []
+    out << BGP::Bmp::Message.factory(queue.pop, info) until queue.empty?
+    out
+  end
+
+  # Section 5: the post-policy view is the route as Table#import left
+  # it, LOCAL_PREF dropped from an external peer (RFC 4271 section
+  # 5.1.5), with L set; a withdrawal has L set too.
+  def test_the_post_policy_view
+    rib, _, p, q = post_monitor
+    rib.announce(rib_route('10.1.0.0/16', BGP::Local_pref.new(300)))
+    rm = sent(q, p.session_info)
+    assert_equal([true], rm.collect { |x| x.peer.post_policy? })
+    assert_equal({ :origin => :igp, :as_path => { :sequence => [65_001] }, :next_hop => '192.0.2.1' },
+                 rm.first.update.to_hash[:path_attributes], 'no LOCAL_PREF')
+    assert_equal(['10.1.0.0/16'], rm.first.update.to_hash[:nlris])
+    rib.announce(rib_route('10.1.0.0/16', BGP::Local_pref.new(200)))
+    assert_equal([], sent(q, p.session_info), 'the same route after import: nothing sent')
+    rib.withdraw(RIB_PEER, '10.1.0.0/16')
+    w = sent(q, p.session_info)
+    assert_equal([[true, ['10.1.0.0/16']]], w.collect { |x| [x.peer.post_policy?, x.update.to_hash[:withdrawns]] })
+    assert_equal({}, p.post)
+  end
+
+  # IPv6 in an MP_REACH_NLRI with its next hop, and out in an
+  # MP_UNREACH_NLRI.
+  def test_an_ipv6_route_after_policy
+    rib, _, p, q = post_monitor
+    rib.announce(rib_route('2001:db8:1::/48'))
+    reach = sent(q, p.session_info).first.update.to_hash[:path_attributes][:mp_reach]
+    assert_equal({ :afi => 2, :safi => 1, :nexthop => ['2001:db8::1'], :nlris => '2001:db8:1::/48' }, reach)
+    rib.withdraw(RIB_PEER, '2001:db8:1::/48')
+    un = sent(q, p.session_info).first.update.to_hash[:path_attributes][:mp_unreach]
+    assert_equal({ :afi => 2, :safi => 1, :nlris => '2001:db8:1::/48' }, un)
+  end
+
+  # RFC 6811 section 3 puts the validation state in route policy: an
+  # Invalid route under invalid: reject is out of the view, and counted
+  # once for stat 0; a VRP change that makes it Valid brings it in
+  # (Table#revalidate), and one that makes it Invalid again takes it out.
+  Validator = Struct.new(:invalid, :states) do
+    def state(route) ; states.fetch(route.prefix, :not_found) ; end
+    def word(route) ; state(route).to_s ; end
+  end
+
+  def test_what_reject_keeps_out
+    rib, m, p, q = post_monitor
+    v = Validator.new('reject', { '10.1.0.0/16' => :invalid })
+    rib.validator = v
+    rib.announce(rib_route('10.1.0.0/16'))
+    rib.announce(rib_route('10.2.0.0/16'))
+    assert_equal([['10.2.0.0/16']], sent(q, p.session_info).collect { |x| x.update.to_hash[:nlris] })
+    assert_equal(1, p.rejected_count)
+    rib.revalidate(['10.2.0.0/16'])
+    assert_equal([], sent(q, p.session_info), 'nothing moved, nothing sent')
+    v.states['10.1.0.0/16'] = :valid
+    rib.revalidate(['10.1.0.0/16'])
+    assert_equal([['10.1.0.0/16']], sent(q, p.session_info).collect { |x| x.update.to_hash[:nlris] })
+    v.states['10.1.0.0/16'] = :invalid
+    rib.revalidate(['10.1.0.0/16'])
+    assert_equal([['10.1.0.0/16']], sent(q, p.session_info).collect { |x| x.update.to_hash[:withdrawns] })
+    rib.revalidate(['10.1.0.0/16'])
+    assert_equal(2, p.rejected_count, 'once each time it is rejected')
+    m.send(:send_stats)
+    stats = sent(q, p.session_info).first.stats.collect { |st| [st.type, st.value] }
+    assert_equal([[0, 2], [7, 0], [11, 0], [12, 0]], stats)
+    v.invalid = 'accept'
+    rib.revalidate(['10.1.0.0/16'])
+    assert_equal([['10.1.0.0/16']], sent(q, p.session_info).collect { |x| x.update.to_hash[:nlris] }, 'accept keeps it')
+  end
+
+  # stop takes the monitor off the table.
+  def test_stop_stops_watching_the_table
+    rib, m, = post_monitor
+    m.stations.first.queue = nil
+    m.stop
+    assert_equal(false, rib.off_import(m.instance_variable_get(:@import_listener)), 'already off')
+  end
+
+  # A route from a session that is not up, or a peer not monitored, is
+  # no matter.
+  def test_a_peer_not_up_is_not_reported
+    rib, m, p, q = post_monitor
+    other = BGP::Rib::Peer.new(address: '192.0.2.9', remote_as: 65_009, router_id: '10.0.0.9', local_as: 65_000)
+    rib.announce(BGP::Rib::Route.new('10.9.0.0/16', rib_route('10.9.0.0/16').path_attribute, other))
+    assert_equal([], sent(q, p.session_info))
+    m.instance_variable_get(:@peers).clear
+    rib.announce(rib_route('10.1.0.0/16'))
+    assert_equal([], sent(q, p.session_info))
+  end
+
+  # The dump: each view and its End-of-RIBs, pre-policy first; only the
+  # views monitored.
+  def test_the_dump_of_both_views
+    rib, m, p, q = post_monitor
+    m.received(p, BGP::Update.new(BGP::Path_attribute.new(BGP::Origin.new, BGP::As_path.new(65_001), BGP::Next_hop.new('192.0.2.1'),
+                                                          BGP::Local_pref.new(300)), BGP::Nlri.new('10.1.0.0/16')))
+    rib.announce(rib_route('10.1.0.0/16', BGP::Local_pref.new(300)))
+    q.clear
+    got = m.send(:dump, p).collect { |o| BGP::Bmp::Message.factory(o, p.session_info) }
+    assert_equal([[false, ['10.1.0.0/16'], 300], [false, nil, nil], [false, nil, nil],
+                  [true, ['10.1.0.0/16'], nil], [true, nil, nil], [true, nil, nil]],
+                 got.collect { |x| h = x.update.to_hash ; [x.peer.post_policy?, h[:nlris], h.dig(:path_attributes, :local_pref)] })
+    _, post_only, pp, = post_monitor(%w[post_policy])
+    assert_equal([true, true], post_only.send(:dump, pp).collect { |o| BGP::Bmp::Message.factory(o, pp.session_info).peer.post_policy? })
+    post_only.received(pp, BGP::Update.new(BGP::Withdrawn.new('10.1.0.0/16')))
+    assert_equal(true, post_only.stations.first.queue.empty?, 'no pre-policy message')
   end
 
   # Section 3.2: retry doubling while dials fail, and from retry again

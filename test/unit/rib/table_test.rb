@@ -393,6 +393,26 @@ class TestBgpRibTable < Test::Unit::TestCase
     assert_equal('refresh', @rib.stale(E1, '2001:db8::/32'))
   end
 
+  # on_import: each route as import left it, nil when it goes; again
+  # for each route of a prefix revalidate decides; off_import stops it.
+  def test_on_import
+    seen = []
+    l = proc { |prefix, peer, path_id, r| seen << [prefix, peer.address, path_id, r ? r.local_pref || :none : :gone] }
+    assert_same(@rib, @rib.on_import(&l), 'self, as on_change answers')
+    @rib.announce(route(E1, '10.1.0.0/16', local_pref: 300))
+    assert_equal([['10.1.0.0/16', '10.0.0.2', nil, :none]], seen, 'as import left it: no LOCAL_PREF from an external peer')
+    @rib.revalidate(['10.1.0.0/16'])
+    assert_equal(['10.1.0.0/16', '10.0.0.2', nil, :none], seen.last, 'told again')
+    @rib.withdraw(E1, '10.1.0.0/16')
+    assert_equal(['10.1.0.0/16', '10.0.0.2', nil, :gone], seen.last)
+    @rib.revalidate(['10.1.0.0/16'])
+    assert_equal(3, seen.size, 'nothing imported, nothing to tell')
+    assert_equal(true, @rib.off_import(l))
+    assert_equal(false, @rib.off_import(l))
+    @rib.announce(route(E1, '10.2.0.0/16'))
+    assert_equal(3, seen.size)
+  end
+
   def test_show_rows_say_stale
     @rib.announce(route(E1, '10.1.0.0/16'))
     @rib.mark_stale('10.0.0.2', 1)

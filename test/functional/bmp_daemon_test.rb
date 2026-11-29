@@ -52,12 +52,12 @@ class TestBmpDaemon < Test::Unit::TestCase
 
   def free(host = SIM) ; s = TCPServer.new(host, 0) ; p = s.addr[1] ; s.close ; p ; end
 
-  def start(station_port, bmp = {})
+  def start(station_port, bmp = {}, node = {})
     @port = free(BGP4RD)
     bmp = { 'stations' => [{ 'address' => SIM, 'port' => station_port, 'retry' => 0.2 }], 'sys_name' => 'r1' }.merge(bmp)
-    @sp = BGP::Daemon::Speaker.new('as' => 65_000, 'router_id' => '10.0.0.3', 'listen_address' => BGP4RD, 'port' => @port,
-                                   'log_level' => 'error', 'bmp' => bmp,
-                                   'neighbors' => [{ 'address' => SIM, 'as' => 65_001, 'retry' => 0.2 }]).start
+    @sp = BGP::Daemon::Speaker.new({ 'as' => 65_000, 'router_id' => '10.0.0.3', 'listen_address' => BGP4RD, 'port' => @port,
+                                     'log_level' => 'error', 'bmp' => bmp,
+                                     'neighbors' => [{ 'address' => SIM, 'as' => 65_001, 'retry' => 0.2 }] }.merge(node)).start
     @sim = BGP::Sim::Injector.new('router_id' => '10.0.0.1', 'as' => 65_001, 'listen_address' => SIM, 'local_address' => SIM,
                                   'port' => free,
                                   'neighbors' => [{ 'address' => BGP4RD, 'as' => 65_000, 'port' => @port, 'connect' => true,
@@ -117,6 +117,31 @@ class TestBmpDaemon < Test::Unit::TestCase
   end
 
   # Section 4.9: 3 with the sim's NOTIFICATION, 1 with bgp4rd's Cease.
+  # 8d: both views of the sim, the post-policy one with L set and
+  # without the LOCAL_PREF an external peer sent (RFC 4271 section
+  # 5.1.5); a withdrawal from both, and each view's End-of-RIB.
+  def test_the_post_policy_view
+    start(@station.listen('127.0.0.1', 0), { 'monitor' => %w[pre_policy post_policy] }, 'rib' => true)
+    assert(wait_until { peer&.dig(:up) }, 'a Peer Up')
+    # bgp4r-sim sends no LOCAL_PREF to an external peer, so the UPDATE
+    # is built here and replayed.
+    pa = BGP::Path_attribute.new(BGP::Origin.new, BGP::As_path.new(65_001, 65_010), BGP::Next_hop.new('192.0.2.9'),
+                                 BGP::Local_pref.new(300))
+    @sim.act('replay', 'hex' => BGP::Update.new(pa, BGP::Nlri.new('192.0.2.0/24', '198.51.100.0/24')).to_shex)
+    view = ->(v) { @station.routes('view' => v)[:routes].sort_by { |r| r[:nlri][:prefix] } }
+    assert(wait_until { view.('post_policy').size == 2 }, view.('post_policy').inspect)
+    assert_equal([300, 300], view.('pre_policy').collect { |r| r[:path_attributes][:local_pref] })
+    assert_equal([nil, nil], view.('post_policy').collect { |r| r[:path_attributes][:local_pref] })
+    assert_equal(view.('pre_policy').collect { |r| r[:path_attributes].reject { |k, _| k == :local_pref } },
+                 view.('post_policy').collect { |r| r[:path_attributes] }, 'the rest as received')
+    flags = lines.select { |l| l['type'] == 'route_monitoring' }.collect { |l| l['message']['peer']['flags'] }
+    assert_equal([BGP::Bmp::FLAG_L], flags.uniq - [0], 'L on the post-policy messages')
+    assert_equal({ 'pre_policy' => 2, 'post_policy' => 2, 'loc_rib' => 0 }, peer[:routes])
+    @sim.act('withdraw', 'prefixes' => %w[198.51.100.0/24])
+    assert(wait_until { view.('post_policy').size == 1 && view.('pre_policy').size == 1 }, peer[:routes].inspect)
+    assert_equal({}, @station.routers[:routers].first[:findings])
+  end
+
   def test_the_reasons
     start(@station.listen('127.0.0.1', 0))
     assert(wait_until { peer&.dig(:up) })
@@ -166,7 +191,7 @@ class TestBmpDaemon < Test::Unit::TestCase
     start(@station.listen('127.0.0.1', 0))
     assert(wait_until { peer&.dig(:up) })
     row = @sp.bmp.rows.first
-    assert_equal(['up', 1, nil], row.values_at(:state, :sessions, :last_error))
+    assert_equal(['up', 1, nil, %w[pre_policy]], row.values_at(:state, :sessions, :last_error, :monitor))
     assert_match(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/, row[:connected_at])
     assert(wait_until { @sp.bmp.rows.first[:messages] == lines.size - 1 }, 'each message counted')
     @sim.stop
