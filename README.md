@@ -56,6 +56,18 @@ calls any method by name, such as `bgp4r-cli --pretty show.peers`;
 servers share a default port, so give each its own with `--api` to run
 them side by side.
 
+In a container, ask with `docker exec`. The servers listen on the
+container's loopback, and the image runs from `/app` with no `curl`,
+so use `exe/bgp4r-cli` and Ruby's own HTTP client:
+
+```sh
+docker exec NODE exe/bgp4r-cli --pretty api.info
+docker exec NODE ruby -rnet/http -e 'puts Net::HTTP.get(URI("http://127.0.0.1:8080/api"))'
+```
+
+In a containerlab lab, `NODE` is `clab-LAB-NODE`, such as
+`clab-bgp4r-lab-rtr`.
+
 The servers list names only. What each method takes and answers is in
 `docs/daemon.md` ("The control API" and "The HTTP API"),
 `docs/rpki.md` and `docs/bmp.md`.
