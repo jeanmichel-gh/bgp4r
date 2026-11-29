@@ -334,6 +334,10 @@ module BGP
           api = macs.select { |r| r['origin'].to_s == 'api' }.to_h { |r| [r['mac'].to_s.downcase, r] }
           install = decide(m, plan, local, now)
           push(m, plan, row, api, install)
+          # A port MAC that a remote route won is behind that VTEP in
+          # vtep4rd now: push sent the mac.add. So it is no longer local,
+          # in show.macvrf or in what the hold decides from.
+          local = local.reject { |r| install.key?(r['mac'].to_s.downcase) }
           @held[m.vni] = [now, local]
           @seen[m.vni] = { 'flood' => plan.flood, 'local' => local, 'flood_labels' => plan.flood_labels }
           @state[m.vni] = ['ok', nil]

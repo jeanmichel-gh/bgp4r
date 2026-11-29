@@ -323,6 +323,36 @@ class TestBgpRibMacvrfs < Test::Unit::TestCase
     assert_equal([['moved', 'local', L2]], evpn_events('moved').last(1).collect { |e| e.data.values_at('type', 'from', 'to') })
   end
 
+  # A local MAC that a remote route wins is one row, remote, from the
+  # sync that sends vtep4rd the mac.add: vtep4rd holds it there now, not
+  # on the port. Before, show.macvrf kept the local row read at the
+  # start of that sync until the next one, 10 s later, beside the remote
+  # row (routescope's evpn-vxlan-frr wraparound, 2026-11-29).
+  def test_a_local_mac_a_remote_route_wins_is_one_row
+    @vtep.learn(100, H2, 'eth1')
+    @m.sync!
+    send_routes(L2, [type2([L2, 100], H2)], ecs: ecs(seq: 7))
+    assert_equal(['mac.add', { 'vni' => 100, 'mac' => H2, 'vtep' => L2, 'seq' => 7 }], @vtep.orders.last)
+    assert_equal([[H2, 'remote', L2, 7]], @m.mac_rows(100).collect { |r| r.values_at('mac', 'place', 'vtep', 'seq') })
+    assert_equal(0, @m.rows.first['macs_local'])
+  end
+
+  # The hold on a lost vtep4rd decides from the local MACs it held after
+  # the last sync, so a MAC that sync gave to a remote VTEP stays there:
+  # it is not taken back as local and advertised one higher.
+  def test_the_hold_keeps_a_mac_given_to_a_remote_vtep
+    @vtep.learn(100, H2, 'eth1')
+    @m.sync!
+    send_routes(L2, [type2([L2, 100], H2)], ecs: ecs(seq: 7))
+    moves = evpn_events('moved').size
+    @vtep.down = true
+    @now += 1
+    @m.sync!
+    assert_equal([[3, nil, nil]], sent, 'nothing advertised for H2')
+    assert_equal(moves, evpn_events('moved').size, 'no move back to local')
+    assert_equal([[H2, 'remote', L2]], @m.mac_rows(100).collect { |r| r.values_at('mac', 'place', 'vtep') })
+  end
+
   # "If two (or more) PEs advertise the same MAC address with the same
   # sequence number [...] the PE with the lowest IP address" wins, and the
   # originator that lost "will withdraw the route".
