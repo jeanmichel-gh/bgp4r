@@ -1780,6 +1780,108 @@ the matrix records what each station does rather than asserting it.
 - **Not reported**: a VRF's CE sessions, and the post-policy and
   Loc-RIB views. Each is a small pull request of its own.
 
+### 8d and 8e, post-policy and the Loc-RIB (design, 2026-11-29)
+
+Not built. Two small pull requests after 8c, and `bmp-lab` gains both.
+The owner's approval comes before code; the questions at the end keep
+their drafted answers until the owner changes them.
+
+**The RFCs, read.** RFC 7854 section 2 defines the post-policy
+Adj-RIB-In as "the result of applying inbound policy to an Adj-RIB-In,
+but prior to the application of route selection to form the Loc-RIB".
+Section 5: post-policy routes "MUST have their L flag set", a
+withdrawal "MUST have its L flag set to correspond to that of any
+previous announcement", and each dump ends with an End-of-RIB. RFC 9069
+section 5.1: the Loc-RIB is peer type 3, with a zero distinguisher for
+the global instance, a zero peer address, our AS and our router ID, and
+the timestamp of the routes' install. Section 4.2: locally sourced
+routes "MUST be conveyed using the Loc-RIB Instance Peer Type", and F is
+set only when a filter is applied. Section 5.2: the Peer Up has zero
+local address and ports, and a fabricated OPEN, sent and received the
+same, with the 4-octet AS capability and those its routes need; the
+VRF/Table Name TLV is "global" for the global instance. Section 5.3: the
+Peer Down has reason 6, with the TLV if the Peer Up had it. Section
+5.4.2: state compression "SHOULD" be used. Section 5.6: stats 8 and 10.
+Section 6.1.3: a change of filtering or names "MUST" bounce the session
+with a Peer Down and a Peer Up.
+
+**Measured: FRR 10.7.1** in a copy of `bmp-lab`, with `bmp monitor ipv4
+unicast pre-policy`, `post-policy` and `loc-rib`, a route-map in that
+denies 10.4.3.0/24 and sets MED 77 and a community, and a `network`:
+
+- The post-policy view follows the route-map: no 10.4.3.0/24, MED 77,
+  community 65002:7 added. The pre-policy view holds all three as
+  received.
+- The Loc-RIB peer: type 3, address 0.0.0.0, AS 65002, BGP ID
+  10.255.0.2, flags 0. Its Peer Up carries the TLV type 3 "global", and
+  its OPEN capabilities 2, 70, 65, 6, 69, 76, 73, 64 and 71: four-octet
+  AS, but no multiprotocol (1). It holds the best routes, the `network`
+  among them with next hop 0.0.0.0.
+- A withdrawal leaves both the post-policy view and the Loc-RIB.
+- **When `s1` goes, the Loc-RIB keeps its route.** FRR's table drops
+  10.4.2.0/24 and no Route Monitoring withdraws it from the Loc-RIB,
+  as 10.5.1 did (`docs/bmp.md` section 6).
+- No End-of-RIB in any view. Stats on the peer: 0 (rejected by policy)
+  1, 7 (Adj-RIB-In) 3, 8 2; on the Loc-RIB peer 8 is 1.
+
+**What to build.** `monitor:` takes any of `pre_policy`, `post_policy`
+and `loc_rib`, `[pre_policy]` by default. Both new ones need `rib:`.
+
+- **8d, `post_policy`.** For each peer, a second stream with L set: each
+  route as `Table#import` left it, the routes the decision reads. bgp4rd
+  has no inbound policy a person writes, so what differs from
+  pre-policy is what `Table#import` does: LOCAL_PREF dropped from an
+  external peer (RFC 4271 section 5.1.5) and RFC 8097's community
+  dropped from one with `rpki:` on (question 1 for `invalid: reject`).
+  A route that leaves it is withdrawn with L set. The dump sends the
+  post-policy routes after the pre-policy ones, each with its own
+  End-of-RIB. Stat 0 counts what policy rejected, once question 1 says
+  what that is.
+- **8e, `loc_rib`.** One emulated peer for the global table, as
+  section 5.1 has it, up when a station's session begins and down only
+  with the Termination. Its Peer Up has the TLV "global" and an OPEN of
+  our AS, router ID, the 4-octet AS capability and a multiprotocol one
+  for each family the table holds. Each Loc-RIB change
+  (`Table#on_change`) is one Route Monitoring: a new best with its
+  attributes as decided, before export, or a withdrawal when the
+  prefix has none. Our own routes (`originate:`) are in it, as section
+  4.2 says they must be. The dump is the table's best routes and an
+  End-of-RIB per family. Stats 8 and 10 every `stats_interval`. F
+  clear: nothing is filtered.
+- **`show.bmp`** gains `monitor` on each station's row.
+- **The station** already reads both (8b), so `bgp4r-bmp` needs nothing.
+
+**Tests.** Unit: the Loc-RIB peer's header, Peer Up and Peer Down
+against RFC 9069's text; L on every post-policy message, withdrawals
+included. Functional, bgp4rd to `bgp4r-bmp` over loopback: the three
+views after an announcement, a withdrawal and a peer going; a locally
+originated route in the Loc-RIB only; LOCAL_PREF from an external peer
+in pre-policy and not in post-policy. Interop in `bmp-lab`: both
+routers' Loc-RIBs hold what each router's own table holds; FRR's
+post-policy view after a route-map, bgp4rd's after `Table#import`; when
+`s1` goes, bgp4rd's Loc-RIB withdraws its routes, and FRR's, measured
+above, does not, which the gate records rather than asserts.
+
+**Questions, with the drafted answers:**
+
+1. **Is a route `invalid: reject` leaves out of the decision in the
+   post-policy view?** Draft: no. RFC 6811 section 3 puts the
+   validation state in "its route policy filtering function", and RFC
+   7854 section 2 puts the post-policy view after inbound policy and
+   before route selection. Such a route is withdrawn from
+   post-policy, stays in pre-policy, and counts in stat 0.
+2. **State compression?** Draft: none at first, each change sent as it
+   happens. Section 5.4.2 says SHOULD; a lab's tables are small, and
+   one message per change is what a test reads most easily.
+3. **Which tables?** Draft: the global `Rib::Table` only. The VPN, EVPN
+   and VRF tables are each a Loc-RIB instance of their own (section
+   6.1.1), later.
+4. **Without `rib:`?** Draft: `post_policy` or `loc_rib` without `rib:`
+   is refused at start, as a bad key is.
+5. **A `monitor:` change in a commit?** Draft: each station's session
+   is closed with a Termination and dialled again, which bounces every
+   peer, as section 6.1.3 asks for the Loc-RIB.
+
 ### routescope shows
 
 The stations bgp4rd sends to and their state. Later, in routescope's
