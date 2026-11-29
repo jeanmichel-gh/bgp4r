@@ -1848,7 +1848,7 @@ and `CLAUDE.md`'s table.
 | 11 | 8c | BMP in bgp4rd, `bmp`, pre-policy; built (#413) | 1, 8b |
 | 12 | 4 | LLGR helper, the `llgr_stale` decision step: in three parts, 4a the RIB's, 4b the other tables' and 4c the behaviours and catalog built (#415, #416, #418) | 3 |
 | any | 6b | TCP-AO, `tcp_ao`; built (#419) | 6a |
-| with each | 9 | The labs (below), each with its feature's last pull request: `gr-lab` built (#420); `rpki-lab` and `bmp-lab` not started | each feature's |
+| with each | 9 | The labs (below), each with its feature's last pull request: `gr-lab` (#420), `rpki-lab` (#422) and `bmp-lab` (#423), all built | each feature's |
 
 The order is the order of merging. Pull requests with no "Needs" in
 common may be written side by side, as 7a and 8a beside 1 to 3.
