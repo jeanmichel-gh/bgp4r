@@ -49,7 +49,8 @@ class TestDaemonBmp < Test::Unit::TestCase
     refused({ 'stations' => [{ 'address' => '127.0.0.1', 'port' => 0 }] }, /port 0 is not 1 to 65535/)
     refused({ 'stations' => [{ 'address' => '127.0.0.1', 'retry' => 'soon' }] }, /\Abmp: /)
     refused({ 'stations' => [{ 'address' => '127.0.0.1' }, { 'address' => '127.0.0.1', 'port' => 5000 }] }, /listed twice/)
-    refused(ok.merge('monitor' => %w[pre_policy loc_rib]), /monitor loc_rib: this bgp4rd monitors pre_policy, post_policy only/)
+    refused(ok.merge('monitor' => %w[pre_policy adj_rib_out]),
+            /monitor adj_rib_out: this bgp4rd monitors pre_policy, post_policy, loc_rib only/)
     refused(ok.merge('monitor' => []), /at least one view/)
     assert_equal(%w[post_policy], M.check(ok.merge('monitor' => %w[post_policy]))['monitor'])
     refused(ok.merge('stats_interval' => 0), /stats_interval 0.0 is not positive/)
@@ -67,6 +68,12 @@ class TestDaemonBmp < Test::Unit::TestCase
                                  'bmp' => ok.merge('monitor' => %w[pre_policy post_policy]))
     assert_equal([true, true], [s.bmp.pre?, s.bmp.post?])
     assert_equal([true, false], [monitor.pre?, monitor.post?], 'pre_policy by default')
+    e = assert_raise(ArgumentError) do
+      BGP::Daemon::Speaker.new('as' => 65_000, 'router_id' => '10.0.0.3', 'neighbors' => [],
+                               'bmp' => ok.merge('monitor' => %w[loc_rib]))
+    end
+    assert_match(/bmp: monitor loc_rib needs the RIB: add rib: true/, e.message)
+    assert_equal(false, monitor.loc?)
   end
 
   def test_a_bad_key_stops_bgp4rd_at_start
@@ -338,6 +345,137 @@ class TestDaemonBmp < Test::Unit::TestCase
 
   # Section 3.2: retry doubling while dials fail, and from retry again
   # after a session; each failure logged.
+  # A monitor of the Loc-RIB alone, on a table of AS 65000, router ID
+  # 10.0.0.3, with one station's queue.
+  def loc_monitor(seed = nil)
+    speaker = BGP::Daemon::Speaker.new('as' => 65_000, 'router_id' => '10.0.0.3', 'neighbors' => [], 'rib' => true)
+    seed&.call(speaker.rib)
+    m = BGP::Daemon::BmpMonitor.new(speaker, ok.merge('monitor' => %w[loc_rib]), :clock => -> { T0 })
+    m.watch_loc_rib
+    st = m.stations.first
+    st.queue = Queue.new
+    [speaker.rib, m, st.queue]
+  end
+
+  # What the Loc-RIB peer's messages are read with: its own OPEN.
+  def loc_info(m) ; m.send(:loc_info) ; end
+
+  # RFC 9069 section 5.1: type 3, zero distinguisher and address, our AS
+  # and router ID, F clear. Section 5.2: zero local address and ports,
+  # the same fabricated OPEN sent and received, with the 4-octet AS and a
+  # Multiprotocol capability for each family, and the TLV "global".
+  # Section 5.3: reason 6 with that TLV.
+  def test_the_loc_rib_peer
+    _, m, = loc_monitor
+    up = BGP::Bmp::Message.factory(m.send(:loc_rib_up).encode)
+    assert_equal({ :peer_type => 3, :flags => 0, :distinguisher => '0' * 16, :address => '0.0.0.0', :asn => 65_000,
+                   :bgp_id => '10.0.0.3', :seconds => T0.to_i, :microseconds => 250 }, up.peer.to_hash)
+    assert_equal([true, false], [up.peer.loc_rib?, up.peer.filtered?])
+    assert_equal(['0.0.0.0', 0, 0], [up.local_address, up.local_port, up.remote_port])
+    assert_equal(up.sent_open.encode, up.received_open.encode)
+    caps = up.sent_open.to_hash[:capabilities]
+    assert_equal([{ :code => 65, :capability => { :as => 65_000 } }, { :code => 1, :capability => { :afi => 1, :safi => 1 } },
+                  { :code => 1, :capability => { :afi => 2, :safi => 1 } }], caps)
+    assert_equal([65_000, '10.0.0.3'], [up.sent_open.to_hash[:my_as], up.sent_open.to_hash[:bgp_id]])
+    assert_equal([[3, 'global']], up.information.collect { |t| [t.type, t.value] })
+    down = BGP::Bmp::Message.factory(m.send(:loc_rib_down).encode)
+    assert_equal([3, '0.0.0.0', 6, [[3, 'global']]],
+                 [down.peer.peer_type, down.peer.address, down.reason, down.information.collect { |t| [t.type, t.value] }])
+  end
+
+  # Section 5.2: My AS is AS_TRANS when ours needs four octets (RFC 6793
+  # section 9), and the 4-octet AS capability carries it.
+  def test_a_four_octet_as
+    speaker = BGP::Daemon::Speaker.new('as' => 4_200_000_001, 'router_id' => '10.0.0.3', 'neighbors' => [], 'rib' => true)
+    m = BGP::Daemon::BmpMonitor.new(speaker, ok.merge('monitor' => %w[loc_rib]))
+    h = m.send(:loc_open).to_hash
+    assert_equal([23_456, 4_200_000_001], [h[:my_as], h[:capabilities].first[:capability][:as]])
+    assert_equal(4_200_000_001, m.send(:loc_header, 0, 0).asn)
+  end
+
+  # Each change of best route is one Route Monitoring on the Loc-RIB
+  # peer, stamped with its install time: the route as decided, nothing
+  # for a path that does not win, the new best when the first goes, then
+  # a withdrawal when the prefix has none.
+  def test_the_loc_rib_follows_the_table
+    rib, m, q = loc_monitor
+    rib.announce(rib_route('10.1.0.0/16', BGP::Multi_exit_disc.new(20)))
+    rm = sent(q, loc_info(m))
+    assert_equal([[3, T0.to_i, 250]], rm.collect { |x| [x.peer.peer_type, x.peer.seconds, x.peer.microseconds] })
+    assert_equal({ :origin => :igp, :as_path => { :sequence => [65_001] }, :next_hop => '192.0.2.1', :med => 20 },
+                 rm.first.update.to_hash[:path_attributes])
+    assert_equal(['10.1.0.0/16'], rm.first.update.to_hash[:nlris])
+    other = BGP::Rib::Peer.new(address: '192.0.2.9', remote_as: 65_009, router_id: '10.0.0.9', local_as: 65_000)
+    longer = BGP::Path_attribute.new(BGP::Origin.new, BGP::As_path.new(65_009, 65_010), BGP::Next_hop.new('192.0.2.9'))
+    rib.announce(BGP::Rib::Route.new('10.1.0.0/16', longer, other))
+    assert_equal([], sent(q, loc_info(m)), 'a path that does not win: nothing')
+    rib.withdraw(RIB_PEER, '10.1.0.0/16')
+    rm = sent(q, loc_info(m))
+    assert_equal([{ :sequence => [65_009, 65_010] }], rm.collect { |x| x.update.to_hash[:path_attributes][:as_path] })
+    rib.withdraw(other, '10.1.0.0/16')
+    rm = sent(q, loc_info(m))
+    assert_equal([[3, ['10.1.0.0/16']]], rm.collect { |x| [x.peer.peer_type, x.update.to_hash[:withdrawns]] })
+    assert_equal({}, m.instance_variable_get(:@loc))
+  end
+
+  # RFC 9069 section 4.2: our own routes are in the Loc-RIB; an IPv6 one
+  # in an MP_REACH_NLRI, with :: since its next hop is the router ID.
+  # One best path each, so no path ID.
+  def test_our_own_routes
+    rib, m, q = loc_monitor
+    rib.originate('10.9.0.0/16')
+    rib.originate('2001:db8:9::/48')
+    rib.announce(BGP::Rib::Route.new('10.8.0.0/16', rib_route('10.8.0.0/16').path_attribute, RIB_PEER, path_id: 7))
+    rm = sent(q, loc_info(m)).collect { |x| x.update.to_hash }
+    assert_equal({ :origin => :igp, :as_path => {}, :next_hop => '10.0.0.3' }, rm[0][:path_attributes])
+    assert_equal({ :afi => 2, :safi => 1, :nexthop => ['::'], :nlris => '2001:db8:9::/48' }, rm[1][:path_attributes][:mp_reach])
+    assert_nil(rm[1][:path_attributes][:next_hop])
+    assert_equal(['10.8.0.0/16'], rm[2][:nlris], 'no path ID')
+  end
+
+  # The dump: the Loc-RIB peer's Peer Up, each best route, an End-of-RIB
+  # for each family. A route the table held before the monitor began has
+  # an install time of zero, section 5.1's "unavailable".
+  def test_the_loc_rib_dump
+    rib, m, q = loc_monitor(->(r) { r.originate('10.9.0.0/16') })
+    rib.originate('2001:db8:9::/48')
+    sent(q, loc_info(m))
+    out = m.instance_variable_get(:@lock).synchronize { m.send(:loc_dump) }.collect { |o| BGP::Bmp::Message.factory(o, loc_info(m)) }
+    assert_equal([BGP::Bmp::Peer_up] + [BGP::Bmp::Route_monitoring] * 4, out.collect(&:class))
+    assert_equal([0, T0.to_i], out[1, 2].collect { |x| x.peer.seconds })
+    assert_equal([3] * 5, out.collect { |x| x.peer.peer_type })
+    assert_equal([[1, 1], [2, 1]].collect { |f| BGP::Daemon::EndOfRib.marker(*f).encode(loc_info(m)) },
+                 out[3, 2].collect { |x| x.update.encode(loc_info(m)) })
+  end
+
+  # Section 5.6: stats 8 and 10 on the Loc-RIB peer.
+  def test_the_loc_rib_stats
+    rib, m, q = loc_monitor
+    rib.originate('10.9.0.0/16')
+    rib.originate('10.8.0.0/16')
+    rib.originate('2001:db8:9::/48')
+    sent(q, loc_info(m))
+    m.send(:send_stats)
+    st = sent(q, loc_info(m))
+    assert_equal([3], st.collect { |x| x.peer.peer_type })
+    assert_equal([{ :type => 8, :value => 3 }, { :type => 10, :value => 2, :afi => 1, :safi => 1 },
+                  { :type => 10, :value => 1, :afi => 2, :safi => 1 }], st.first.stats.collect(&:to_hash))
+  end
+
+  # The Loc-RIB peer goes down only with the station's session: its
+  # Peer Down, then the Termination. stop takes the listener off.
+  def test_stop_with_the_loc_rib
+    rib, m, q = loc_monitor
+    m.stop
+    out = []
+    out << q.pop until q.empty?
+    assert_equal(:close, out.pop)
+    out = out.collect { |o| BGP::Bmp::Message.factory(o, loc_info(m)) }
+    assert_equal([BGP::Bmp::Peer_down, BGP::Bmp::Termination], out.collect(&:class))
+    assert_equal([3, 6], [out[0].peer.peer_type, out[0].reason])
+    assert_equal(false, rib.off_change(m.instance_variable_get(:@change_listener)), 'already off')
+  end
+
   def test_dialing
     waits = Queue.new
     log = []

@@ -103,7 +103,7 @@ Getting a session up and keeping it.
 | `bmp-codec` | 5 | 0 | 0 | the BMP messages of RFC 7854 and RFC 9069, their findings, and BGP::Fault::BMP |
 | `rpki-rtr` | 4 | 0 | 0 | the RTR PDUs of RFC 8210 and RFC 6810, their findings, and BGP::Fault::RTR |
 | `rpki-fault-matrix` | 2 | 2 | 1 | BGP::Fault::RTR and the RTR behaviours against bgp4rd's RTR client and FRR's bgpd, and what each answered |
-| `bmp-daemon` | 4 | 1 | 2 | bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, the Adj-RIB-In as received and after policy, each UPDATE, a Peer Down with its reason, stats and a Termination |
+| `bmp-daemon` | 4 | 1 | 2 | bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, the Adj-RIB-In as received and after policy, each UPDATE, a Peer Down with its reason, stats and a Termination, and the Loc-RIB as an emulated peer |
 | `llgr` | 8 | 1 | 1 | long_lived_graceful_restart: the LLGR period after a peer restarts, LLGR_STALE and NO_LLGR, the llgr_stale step and the export rule, in the RIB and the VPN, EVPN, BGP-LS and unreachability tables |
 | `graceful-restart` | 12 | 1 | 2 | graceful_restart on a neighbor: a helper, keeping a restarting peer's routes stale until its End-of-RIB, its Restart Time or stale_time; RFC 8538's N bit and Hard Reset |
 | `gtsm` | 1 | 1 | 0 | ttl_security on a neighbor: GTSM, sent at TTL 255, dropped below 256 - hops |
@@ -244,9 +244,9 @@ ruby test/run_feature.rb bmp-codec
 
 ### `bmp-daemon`
 
-bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, the Adj-RIB-In as received and after policy, each UPDATE, a Peer Down with its reason, stats and a Termination.
+bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, the Adj-RIB-In as received and after policy, each UPDATE, a Peer Down with its reason, stats and a Termination, and the Loc-RIB as an emulated peer.
 
-- RFC 7854 sections 2, 3, 4.3 to 4.10 and 5
+- RFC 7854 sections 2, 3, 4.3 to 4.10 and 5; RFC 9069 sections 4 and 5
 - Read first: `docs/bmp.md`
 - 4 unit files, 1 functional
 - lab:

@@ -35,7 +35,7 @@ module BGP
     #
     #   bmp:
     #     stations: [{ address: 10.0.0.9, port: 5000 }]
-    #     monitor: [pre_policy, post_policy]
+    #     monitor: [pre_policy, post_policy, loc_rib]
     #     stats_interval: 60
     #
     # To each station, once its session is up: an Initiation, then for
@@ -53,16 +53,18 @@ module BGP
     # `post_policy` is each route as Table#import left it, the routes the
     # decision reads, with the L flag set (RFC 7854 section 5), and
     # without a route that `invalid: reject` keeps out of the decision;
-    # it needs the table. The Loc-RIB (RFC 9069) comes later.
+    # it needs the table. `loc_rib` is the global table's best routes
+    # (RFC 9069), one emulated peer of type 3, up while a station's
+    # session is; it needs the table too.
     #
-    # docs/design/bgp-operations.md 8c and 8d, docs/bmp.md section 7.
+    # docs/design/bgp-operations.md 8c to 8e, docs/bmp.md section 7.
     class BmpMonitor
 
       KIND = BGP::Events.register_kind(:bmp)
 
       KEYS = %w[stations monitor stats_interval sys_name sys_descr].freeze
       STATION_KEYS = %w[address port retry].freeze
-      MONITOR = %w[pre_policy post_policy].freeze
+      MONITOR = %w[pre_policy post_policy loc_rib].freeze
       MONITOR_DEFAULT = %w[pre_policy].freeze
 
       # bgp4r-bmp's (bgp/bmp/station.rb): RFC 7854 names no port.
@@ -86,6 +88,20 @@ module BGP
 
       # Termination reason 0, "Session administratively closed".
       ADMINISTRATIVELY_CLOSED = 0
+
+      # RFC 9069 section 5.3: the Loc-RIB peer's Peer Down reason, with
+      # the TLVs its Peer Up had. Section 5.2.1: the TLV, type 3, is
+      # "global" for the global instance.
+      LOC_RIB_DOWN = 6
+      TABLE_NAME = 3
+      GLOBAL = 'global'
+
+      # The families the global table holds, one Multiprotocol capability
+      # each in the Loc-RIB peer's OPEN (RFC 9069 section 5.2).
+      LOC_RIB_FAMILIES = [[1, 1], [2, 1]].freeze
+
+      # RFC 6793 section 9: the OPEN's My AS when ours needs four octets.
+      AS_TRANS = 23_456
 
       def self.check(config)
         raise ArgumentError, "bmp: a mapping with #{KEYS.join(', ')}, got #{config.inspect}" unless config.is_a?(Hash)
@@ -167,6 +183,7 @@ module BGP
 
       def pre? ; @monitor.include?('pre_policy') ; end
       def post? ; @monitor.include?('post_policy') ; end
+      def loc? ; @monitor.include?('loc_rib') ; end
 
       # speaker: whose peers. :clock a ->() giving the time stamped on
       # each message; :sleep a ->(seconds), how a dial waits.
@@ -183,11 +200,16 @@ module BGP
         @monitor = Array(config.fetch('monitor', MONITOR_DEFAULT)).collect(&:to_s)
         # Section 2: the post-policy view is what policy left, so it needs
         # the table that applies it.
-        if post? && !(speaker && speaker.rib)
-          raise ArgumentError, 'bmp: monitor post_policy needs the RIB: add rib: true'
+        %w[post_policy loc_rib].each do |view|
+          next unless @monitor.include?(view) && !(speaker && speaker.rib)
+          raise ArgumentError, "bmp: monitor #{view} needs the RIB: add rib: true"
         end
         @lock = Mutex.new
         @peers = {}
+        # The Loc-RIB as the monitor keeps it: prefix => [entry, seconds,
+        # microseconds], the entry as post_entry makes it and the time
+        # the route was installed (RFC 9069 section 5.1).
+        @loc = {}
         @threads = []
       end
 
@@ -198,6 +220,7 @@ module BGP
         @listener = ->(ev) { notification_event(ev) }
         @speaker.events.on_event(&@listener)
         watch_imports if post?
+        watch_loc_rib if loc?
         @stations.each { |s| @threads << Thread.new { dial(s) } }
         @threads << Thread.new { stats_loop }
         self
@@ -208,7 +231,7 @@ module BGP
       def stop
         @stopping = true
         queues = @lock.synchronize { @stations.collect(&:queue).compact }
-        queues.each { |q| q << termination.encode << :close }
+        queues.each { |q| q << loc_rib_down.encode if loc? ; q << termination.encode << :close }
         deadline = Time.now + STOP_WAIT
         sleep 0.01 until @lock.synchronize { live.empty? } || Time.now > deadline
         # A writer still stuck is killed, and its session's ensure closes
@@ -216,6 +239,7 @@ module BGP
         @threads.each(&:kill)
         @speaker.events.remove_event_listener(@listener) if @listener
         @speaker.rib.off_import(@import_listener) if @import_listener
+        @speaker.rib.off_change(@change_listener) if @change_listener
         self
       end
 
@@ -223,6 +247,19 @@ module BGP
       def watch_imports
         @import_listener = ->(prefix, rib_peer, path_id, route) { imported(prefix, rib_peer, path_id, route) }
         @speaker.rib.on_import(&@import_listener)
+      end
+
+      # The Loc-RIB follows the table's changes. What it holds already is
+      # taken under the table's lock as the listener goes on, so no change
+      # falls between; its install time is not known, which section 5.1
+      # writes as zero.
+      def watch_loc_rib
+        @change_listener = ->(change) { loc_rib_changed(change) }
+        rib = @speaker.rib
+        rib.synchronize do
+          rib.on_change(&@change_listener)
+          @lock.synchronize { rib.loc_rib.each { |prefix, best| @loc[prefix] = [post_entry(best), 0, 0] } }
+        end
       end
 
       # The stations, one row each, for show.bmp.
@@ -337,6 +374,24 @@ module BGP
         end
       end
 
+      # A change of the table's best route (Table#on_change): one Route
+      # Monitoring on the Loc-RIB peer, the new best as decided, or a
+      # withdrawal when the prefix has none. Each change is sent as it
+      # happens, with no state compression (question 2). Runs holding the
+      # table's lock; nothing here calls the table.
+      def loc_rib_changed(change)
+        entry = change.new && post_entry(change.new)
+        @lock.synchronize do
+          seconds, usec = timestamp
+          if entry
+            @loc[change.prefix] = [entry, seconds, usec]
+            send_all(loc_monitoring(loc_update(entry), seconds, usec).encode)
+          elsif @loc.delete(change.prefix)
+            send_all(loc_monitoring(post_withdrawal(change.prefix, nil), seconds, usec).encode)
+          end
+        end
+      end
+
       private
 
       def up?(peer) ; @peers[peer.address].equal?(peer) ; end
@@ -359,6 +414,16 @@ module BGP
       def same?(a, b)
         return a.equal?(b) if a.nil? || b.nil?
         a.values_at(0, 1, 3) == b.values_at(0, 1, 3) && a[2].encode(true) == b[2].encode(true)
+      end
+
+      # A Loc-RIB entry as an UPDATE: one best route to a prefix, so no
+      # path ID; IPv6 with its next hop, or :: when it has none of its
+      # own, as a route bgp4rd originates has its router ID.
+      def loc_update(entry)
+        prefix, _, attrs, next_hop = entry
+        return post_update(prefix, nil, attrs, nil) unless prefix.include?(':')
+        attrs = BGP::Path_attribute.new(*attrs.attributes.reject { |a| a.is_a?(BGP::Next_hop) })
+        post_update(prefix, nil, attrs, next_hop.to_s.include?(':') ? next_hop : '::')
       end
 
       def nlri_of(prefix, path_id) ; path_id ? { :path_id => path_id, :nlri => prefix } : prefix ; end
@@ -420,6 +485,48 @@ module BGP
 
       def route_monitoring(peer, update, post = false)
         BGP::Bmp::Route_monitoring.new(stamped(peer, post), update, peer.session_info)
+      end
+
+      # RFC 9069 section 5.1: type 3, a zero distinguisher and address
+      # for the global instance, our AS and router ID, F clear since
+      # nothing is filtered (section 4.2), and the time given.
+      def loc_header(seconds, usec)
+        rib = @speaker.rib
+        BGP::Bmp::Per_peer.new('0.0.0.0', rib.local_as.to_i, rib.router_id.to_s, BGP::Bmp::LOC_RIB, 0, '0' * 16,
+                               seconds, usec)
+      end
+
+      # Section 5.2: the fabricated OPEN, sent and received the same: the
+      # 4-octet AS capability and one Multiprotocol for each family.
+      def loc_open
+        as = @speaker.rib.local_as.to_i
+        caps = [BGP::OPT_PARM::CAP::As4.new(as)] + LOC_RIB_FAMILIES.collect { |afi, safi| BGP::OPT_PARM::CAP::Mbgp.new(afi, safi) }
+        BGP::Open.new(4, as > 65_535 ? AS_TRANS : as, 0, @speaker.rib.router_id.to_s, *caps)
+      end
+
+      def loc_info ; @loc_info ||= BGP::Neighbor::Capabilities.new(loc_open, loc_open) ; end
+
+      def loc_monitoring(update, seconds, usec)
+        BGP::Bmp::Route_monitoring.new(loc_header(seconds, usec), update, loc_info)
+      end
+
+      # Section 5.2: zero local address and ports, the OPEN twice, and the
+      # table's name.
+      def loc_rib_up
+        BGP::Bmp::Peer_up.new(loc_header(*timestamp), '0.0.0.0', 0, 0, loc_open, loc_open,
+                              { :type => TABLE_NAME, :string => GLOBAL })
+      end
+
+      def loc_rib_down
+        BGP::Bmp::Peer_down.new(loc_header(*timestamp), LOC_RIB_DOWN, [{ :type => TABLE_NAME, :string => GLOBAL }])
+      end
+
+      # Under @lock: the Loc-RIB peer's Peer Up, each best route stamped
+      # with its install time, and an End-of-RIB for each family.
+      def loc_dump
+        [loc_rib_up.encode] +
+          @loc.values.collect { |entry, seconds, usec| loc_monitoring(loc_update(entry), seconds, usec).encode } +
+          LOC_RIB_FAMILIES.collect { |afi, safi| loc_monitoring(EndOfRib.marker(afi, safi), *timestamp).encode }
       end
 
       def peer_up_message(peer)
@@ -509,6 +616,7 @@ module BGP
           station.connected_at = @clock.call
           station.last_error = nil
           queue << initiation.encode
+          loc_dump.each { |o| queue << o } if loc?
           @peers.each_value do |p|
             queue << peer_up_message(p).encode
             dump(p).each { |o| queue << o }
@@ -555,7 +663,7 @@ module BGP
 
       # Section 4.8: the routes kept for each peer (7), the UPDATEs and
       # prefixes treated as withdraw (11, 12), and with post_policy the
-      # prefixes policy rejected (0).
+      # prefixes policy rejected (0); with loc_rib, the Loc-RIB peer's.
       def stats_loop
         loop do
           sleep @stats_interval
@@ -570,7 +678,17 @@ module BGP
             stats.unshift([0, p.rejected_count]) if post?
             send_all(BGP::Bmp::Stats_report.new(stamped(p), *stats).encode)
           end
+          send_all(loc_stats.encode) if loc?
         end
+      end
+
+      # RFC 9069 section 5.6: the routes in the Loc-RIB (8), and in each
+      # family (10).
+      def loc_stats
+        per = LOC_RIB_FAMILIES.collect do |afi, safi|
+          { :type => 10, :afi => afi, :safi => safi, :value => @loc.keys.count { |prefix| prefix.include?(':') == (afi == 2) } }
+        end
+        BGP::Bmp::Stats_report.new(loc_header(*timestamp), [8, @loc.size], *per)
       end
 
       def publish(what, message, data)

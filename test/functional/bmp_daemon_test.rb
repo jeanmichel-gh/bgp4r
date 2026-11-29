@@ -142,6 +142,36 @@ class TestBmpDaemon < Test::Unit::TestCase
     assert_equal({}, @station.routers[:routers].first[:findings])
   end
 
+  # RFC 9069: the Loc-RIB peer, type 3, up with the station's session.
+  # It holds our own route and the sim's, as decided (no LOCAL_PREF
+  # from an external peer, which pre-policy keeps); a withdrawal leaves
+  # it, and when the sim goes its routes go and ours stays.
+  def test_the_loc_rib
+    start(@station.listen('127.0.0.1', 0), { 'monitor' => %w[pre_policy loc_rib] },
+          'rib' => true, 'originate' => [{ 'prefixes' => ['203.0.113.0/24'] }])
+    loc = ->() { @station.routes('view' => 'loc_rib')[:routes].sort_by { |r| r[:nlri][:prefix] } }
+    assert(wait_until { loc.().size == 1 }, 'our own route')
+    pa = BGP::Path_attribute.new(BGP::Origin.new, BGP::As_path.new(65_001, 65_010), BGP::Next_hop.new('192.0.2.9'),
+                                 BGP::Local_pref.new(300))
+    @sim.act('replay', 'hex' => BGP::Update.new(pa, BGP::Nlri.new('192.0.2.0/24', '198.51.100.0/24')).to_shex)
+    assert(wait_until { loc.().size == 3 }, loc.().inspect)
+    assert_equal(%w[192.0.2.0/24 198.51.100.0/24 203.0.113.0/24], loc.().collect { |r| r[:nlri][:prefix] })
+    assert_equal(%w[192.0.2.0/24 198.51.100.0/24], routes, 'pre-policy has only the sim\'s')
+    assert_equal([nil, nil], loc.().first(2).collect { |r| r[:path_attributes][:local_pref] })
+    assert_equal(['10.0.0.3'], [loc.().last[:path_attributes][:next_hop]])
+    lr = @station.peers[:peers].find { |p| p[:address] == '0.0.0.0' }
+    assert(lr && lr[:up], @station.peers.inspect)
+    @sim.act('withdraw', 'prefixes' => %w[198.51.100.0/24])
+    assert(wait_until { loc.().size == 2 }, loc.().inspect)
+    @sim.stop
+    @sim = nil
+    assert(wait_until { loc.().size == 1 }, loc.().inspect)
+    assert_equal(['203.0.113.0/24'], loc.().collect { |r| r[:nlri][:prefix] })
+    peer_types = lines.select { |l| l['type'] == 'route_monitoring' }.collect { |l| l['message']['peer']['peer_type'] }.uniq.sort
+    assert_equal([0, 3], peer_types)
+    assert_equal({}, @station.routers[:routers].first[:findings])
+  end
+
   def test_the_reasons
     start(@station.listen('127.0.0.1', 0))
     assert(wait_until { peer&.dig(:up) })
