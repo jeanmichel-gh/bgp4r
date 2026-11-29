@@ -1782,9 +1782,9 @@ the matrix records what each station does rather than asserting it.
 
 ### 8d and 8e, post-policy and the Loc-RIB (design, 2026-11-29)
 
-Not built. Two small pull requests after 8c, and `bmp-lab` gains both.
-The owner's approval comes before code; the questions at the end keep
-their drafted answers until the owner changes them.
+Approved 2026-11-29, with the five questions' drafted answers as the
+owner's. Not built. Two small pull requests after 8c, and `bmp-lab`
+gains both.
 
 **The RFCs, read.** RFC 7854 section 2 defines the post-policy
 Adj-RIB-In as "the result of applying inbound policy to an Adj-RIB-In,
@@ -1862,7 +1862,7 @@ post-policy view after a route-map, bgp4rd's after `Table#import`; when
 `s1` goes, bgp4rd's Loc-RIB withdraws its routes, and FRR's, measured
 above, does not, which the gate records rather than asserts.
 
-**Questions, with the drafted answers:**
+**Questions, answered as drafted (the owner, 2026-11-29):**
 
 1. **Is a route `invalid: reject` leaves out of the decision in the
    post-policy view?** Draft: no. RFC 6811 section 3 puts the
