@@ -21,7 +21,7 @@ amounts. Measured 2026-11-03:
 |---|---|---:|---|---|
 | unit | Ruby | 206 | 21s | `ruby test/run_unit.rb` |
 | functional | a loopback socket | 38 | 18s | one file at a time, below |
-| lab | gobgpd, FRR, Docker or root | 52 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
+| lab | gobgpd, FRR, Docker or root | 53 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
 
 **The first two tiers together are under a minute and need nothing
 installed.** That is worth knowing before reaching for a lab test.
@@ -103,7 +103,7 @@ Getting a session up and keeping it.
 | `bmp-codec` | 5 | 0 | 0 | the BMP messages of RFC 7854 and RFC 9069, their findings, and BGP::Fault::BMP |
 | `rpki-rtr` | 4 | 0 | 0 | the RTR PDUs of RFC 8210 and RFC 6810, their findings, and BGP::Fault::RTR |
 | `rpki-fault-matrix` | 2 | 2 | 1 | BGP::Fault::RTR and the RTR behaviours against bgp4rd's RTR client and FRR's bgpd, and what each answered |
-| `bmp-daemon` | 3 | 1 | 1 | bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, the Adj-RIB-In as received, each UPDATE, a Peer Down with its reason, stats and a Termination |
+| `bmp-daemon` | 3 | 1 | 2 | bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, the Adj-RIB-In as received, each UPDATE, a Peer Down with its reason, stats and a Termination |
 | `llgr` | 8 | 1 | 1 | long_lived_graceful_restart: the LLGR period after a peer restarts, LLGR_STALE and NO_LLGR, the llgr_stale step and the export rule, in the RIB and the VPN, EVPN, BGP-LS and unreachability tables |
 | `graceful-restart` | 12 | 1 | 2 | graceful_restart on a neighbor: a helper, keeping a restarting peer's routes stale until its End-of-RIB, its Restart Time or stale_time; RFC 8538's N bit and Hard Reset |
 | `gtsm` | 1 | 1 | 0 | ttl_security on a neighbor: GTSM, sent at TTL 255, dropped below 256 - hops |
@@ -251,6 +251,7 @@ bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, t
 - 3 unit files, 1 functional
 - lab:
   - `bmp_bgp4rd_frr_test`, needs frr
+  - `bmp_lab_topology_test`
 
 ```
 ruby test/run_feature.rb bmp-daemon
@@ -1222,5 +1223,5 @@ test file has to be tagged before the suite is green again, which is
 the same arrangement `test/unit/lab_groups_test.rb` has with the CI
 matrix.
 
-296 of 296 test files are tagged. The
+297 of 297 test files are tagged. The
 remainder, if any, is what the guard names.

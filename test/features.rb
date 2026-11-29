@@ -404,7 +404,7 @@ module Features
       :doc   => 'docs/bmp.md',
       :unit  => %w[daemon/bmp_test bmp/routes_test bmp/station_test],
       :functional => %w[bmp_daemon_test],
-      :lab   => %w[bmp_bgp4rd_frr_test],
+      :lab   => %w[bmp_bgp4rd_frr_test bmp_lab_topology_test],
     },
 
     'llgr' => {

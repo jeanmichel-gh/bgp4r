@@ -191,6 +191,7 @@ module LabGroups
     'local' => %w[
       add_path_topology_test
       bfd_frr_lab_topology_test
+      bmp_lab_topology_test
       bgp4r_lab_topology_test
       fib_test
       fwd_lab_netns_test
