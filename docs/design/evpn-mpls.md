@@ -1,7 +1,8 @@
 # EVPN in bgp4rd over MPLS
 
 Status: approved 2026-11-27. The owner answered its five questions that
-day (at the end); 1 and 2 each carry a rename for later.
+day (at the end); 1 and 2 each carry a rename for later. Pull requests
+0 to 3 are built ("As built").
 
 This is the second half of P5 in routescope's `docs/protocol-coverage.md`:
 "EVPN in bgp4rd. MAC-VRF and an EVPN RIB, VXLAN first [...], then over
@@ -352,7 +353,7 @@ On `evpn-mpls-ruby`:
   `show.macvrf` a remote MAC's `label`; `show.evpn` each route's
   `label`.
 
-**Pull request 2, bgp4r** (this pull request): two cases in
+**Pull request 2, bgp4r** (#414): two cases in
 `evpn_gobgp_test.rb`, against GoBGP 3.23.0 and 4.10.0 alike.
 
 - GoBGP reads an MPLS PE's routes from bgp4rd's exporter: Label1 and
@@ -363,6 +364,10 @@ On `evpn-mpls-ruby`:
   client's `label 25010` writes 25010 as it is, `encap mpls` or not, so
   bgp4r reads label 1563. The tests give GoBGP the field's value.
 - `coverage_matrix.rb`: GoBGP's EVPN verdict is `:both`.
+
+**Pull request 3, routescope** (routescope #392, #396 and #402): the
+`evpn-mpls-ruby` lab, the labels in the EVPN tables with
+`evpn_transport`, and the lab's gate in CI's lane b.
 
 ## The measurement's script
 

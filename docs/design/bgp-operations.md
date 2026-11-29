@@ -1839,16 +1839,16 @@ and `CLAUDE.md`'s table.
 | 2 | 6a | TCP MD5, `password`; built | – |
 | 3 | 1 | End-of-RIB sent and received, `end_of_rib`; built | – |
 | 4 | 2 | Route refresh answered, enhanced refresh, the stale mark, `BGP::Fault::REFRESH`: in three parts, all built | 1 |
-| 5 | 3 | GR helper, RFC 8538, Hard Reset, `BGP::Fault::GR`, the first behaviours in `bgp4r-sim`, GTSM's among them: in three parts, 3a the RFC 4724 helper built, 3b RFC 8538 built, 3c the catalog | 2 |
-| 6 | 7a | RTR codec, `BGP::Fault::RTR` | – |
-| 7 | 7b | `bgp4r-rtr`, the cache and injector | 7a |
-| 8 | 7c | Origin validation in bgp4rd, `rpki` | 7b |
-| 9 | 8a | BMP codec | – |
-| 10 | 8b | `bgp4r-bmp`, the station, `docs/bmp.md` | 8a |
-| 11 | 8c | BMP in bgp4rd, `bmp`, pre-policy | 1, 8b |
-| 12 | 4 | LLGR helper, the `llgr_stale` decision step: in three parts, 4a the RIB's, 4b the other tables' and 4c the behaviours and catalog built | 3 |
-| any | 6b | TCP-AO, `tcp_ao`; built | 6a |
-| with each | 9 | The labs (below), each with its feature's last pull request | each feature's |
+| 5 | 3 | GR helper, RFC 8538, Hard Reset, `BGP::Fault::GR`, the first behaviours in `bgp4r-sim`, GTSM's among them: in three parts, 3a the RFC 4724 helper built, 3b RFC 8538 built, 3c the catalog built | 2 |
+| 6 | 7a | RTR codec, `BGP::Fault::RTR`; built (#400) | – |
+| 7 | 7b | `bgp4r-rtr`, the cache and injector; built (#402) | 7a |
+| 8 | 7c | Origin validation in bgp4rd, `rpki`: in three parts, 7c1 (#403), 7c2 (#404) and 7c3 (#406), all built | 7b |
+| 9 | 8a | BMP codec; built (#407) | – |
+| 10 | 8b | `bgp4r-bmp`, the station, `docs/bmp.md`; built (#411) | 8a |
+| 11 | 8c | BMP in bgp4rd, `bmp`, pre-policy; built (#413) | 1, 8b |
+| 12 | 4 | LLGR helper, the `llgr_stale` decision step: in three parts, 4a the RIB's, 4b the other tables' and 4c the behaviours and catalog built (#415, #416, #418) | 3 |
+| any | 6b | TCP-AO, `tcp_ao`; built (#419) | 6a |
+| with each | 9 | The labs (below), each with its feature's last pull request: `gr-lab` built (#420); `rpki-lab` and `bmp-lab` not started | each feature's |
 
 The order is the order of merging. Pull requests with no "Needs" in
 common may be written side by side, as 7a and 8a beside 1 to 3.
@@ -1896,7 +1896,7 @@ As built, `gr-lab`, 2026-11-28:
   at its defaults the wait between restarts reached 150 s by the third
   kill. The image's `docker-start` ignores `watchfrr_options`, so the
   topology runs watchfrr itself.
-- routescope's CI lane for it is routescope's change, after this one.
+- routescope's CI lane for it is routescope's change, after #420.
 
 ## Measurements
 
