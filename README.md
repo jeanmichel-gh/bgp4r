@@ -6,16 +6,16 @@ capability is a Ruby class. It is now a set of tools on that library:
 a BGP daemon, an injector, a capture decoder and tools for protocol
 testing.
 
-## What is in it
+## What bgp4r has
 
-| Command | What it is |
+| Program | What it does |
 | --- | --- |
-| `bgp4rd` | a BGP daemon, with a RIB, the decision process and a FIB |
-| `bgp4r-cli` | `bgp4rd`'s client, with IOS-style commands and a JSON API |
-| `bgp4r-sim` | an injector: it holds sessions and sends routes when its HTTP API asks |
-| `bgp4r-rtr` | an RPKI cache, which serves VRPs over RTR |
-| `bgp4r-bmp` | a BMP station, which writes what routers send as JSON lines |
-| `bgp4r` | the rest: `capture`, `routegen`, `console`, `lab new`, `version` |
+| `bgp4rd` | runs BGP, with a RIB, the decision process and a FIB |
+| `bgp4r-cli` | talks to `bgp4rd`, with IOS-style commands and a JSON API |
+| `bgp4r-sim` | holds sessions and sends routes when its HTTP API asks |
+| `bgp4r-rtr` | serves RPKI VRPs to routers over RTR |
+| `bgp4r-bmp` | listens as a BMP station and writes what routers send as JSON lines |
+| `bgp4r` | does the rest: `capture`, `routegen`, `console`, `lab new`, `version` |
 
 **The library** encodes every message to the wire and decodes it back.
 It reads and writes IPv4 and IPv6 unicast, labeled unicast, L3VPN,
