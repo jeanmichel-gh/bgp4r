@@ -92,6 +92,7 @@ module BGP
         # Replaced rather than appended to, and frozen so it cannot be
         # anything else. See on_change.
         @listeners = [].freeze
+        @import_listeners = [].freeze
         @lock = Mutex.new
       end
 
@@ -145,6 +146,28 @@ module BGP
         sync do
           next false unless @listeners.include?(listener)
           @listeners = (@listeners - [listener]).freeze
+          true
+        end
+      end
+
+      # Runs block on each change to what the decision reads, the routes
+      # as `import` left them: `(prefix, peer, path_id, route)`, route nil
+      # when the path is gone. It runs again for each route of a prefix
+      # `revalidate` decides again, since its RPKI state may have moved.
+      # BMP's post-policy view is this (RFC 7854 section 2,
+      # bgp/daemon/bmp.rb). It runs holding the table's lock, as on_change
+      # does. Returns self, and the block is the handle, as on_change's.
+      def on_import(&block)
+        sync { @import_listeners = (@import_listeners + [block]).freeze }
+        self
+      end
+
+      # Stops calling listener, the Proc on_import was given. True when it
+      # was registered.
+      def off_import(listener)
+        sync do
+          next false unless @import_listeners.include?(listener)
+          @import_listeners = (@import_listeners - [listener]).freeze
           true
         end
       end
@@ -313,7 +336,12 @@ module BGP
       # RFC 6811 section 4: decides prefixes again after a VRP change
       # moved the state of their routes. Returns the Loc-RIB changes.
       def revalidate(prefixes)
-        sync { prefixes.flat_map { |prefix| decide(prefix) } }
+        sync do
+          prefixes.flat_map do |prefix|
+            (@imported[prefix] || {}).each_value { |r| imported_changed(prefix, r.peer, r.path_id, r) }
+            decide(prefix)
+          end
+        end
       end
 
       # The route's state as the views word it, 'valid', 'invalid' or
@@ -551,6 +579,11 @@ module BGP
           paths.delete([peer, path_id])
           @imported.delete(prefix) if paths.empty?
         end
+        imported_changed(prefix, peer, path_id, route)
+      end
+
+      def imported_changed(prefix, peer, path_id, route)
+        @import_listeners.each { |l| l.call(prefix, peer, path_id, route) }
       end
 
       def decide(prefix)

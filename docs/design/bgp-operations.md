@@ -1882,6 +1882,40 @@ above, does not, which the gate records rather than asserts.
    is closed with a Termination and dialled again, which bounces every
    peer, as section 6.1.3 asks for the Loc-RIB.
 
+### As built (8d)
+
+- **`Table#on_import`**, beside `on_change`: each route as
+  `Table#import` left it, or nil when it goes, and again for each route
+  of a prefix `Table#revalidate` decides again. The monitor keeps its
+  own post-policy copy of each peer from it, as it keeps the pre-policy
+  one, so nothing that holds the monitor's lock reads the table.
+- **Only a change is sent.** An entry is compared with the one kept, its
+  attributes by their octets, so a route announced again the same, or a
+  revalidation that moves nothing, sends nothing.
+- **Question 1 as answered**: a route `invalid: reject` keeps out is
+  withdrawn from the view, and counted once each time it goes out, for
+  stat 0; `invalid: accept` or a VRP change that makes it Valid brings
+  it back.
+- **The table, not `rib:` itself**: bgp4rd builds it for `rib:`,
+  `originate:`, a FIB or `rpki:`, so `post_policy` needs any of them.
+- **Question 5 needed nothing**: `bmp:` is read once, at start
+  (`Candidate`'s default restart reason), so a commit that changes
+  `monitor:` restarts bgp4rd, which sends each station its Termination
+  and dials it again.
+- **`pre_policy` may be left out**: `monitor: [post_policy]` sends no
+  pre-policy message and no pre-policy End-of-RIB.
+- **A route kept through a graceful restart** is not in the new
+  session's post-policy view until the peer sends it again, as the
+  pre-policy view does: each session's copies start empty.
+- `show.bmp` rows carry `monitor`.
+- Tested: `test/unit/daemon/bmp_test.rb` (L on announcements and
+  withdrawals, IPv6, reject and revalidation, stat 0, the dump of both
+  views, post-policy only), `test/unit/rib/table_test.rb`
+  (`on_import`), and `test/functional/bmp_daemon_test.rb` (bgp4rd to
+  `bgp4r-bmp`: LOCAL_PREF in pre-policy and not in post-policy, the rest
+  the same, L on every post-policy message). FRR's post-policy beside it
+  waits for `bmp-lab`, after 8e.
+
 ### routescope shows
 
 The stations bgp4rd sends to and their state. Later, in routescope's

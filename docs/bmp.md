@@ -610,7 +610,7 @@ and reports each peer of its global table to it.
 ```yaml
 bmp:
   stations: [{ address: 10.0.0.9, port: 5000 }]   # bgp4rd dials each
-  monitor: [pre_policy]            # the only one so far
+  monitor: [pre_policy]            # pre_policy, post_policy; pre_policy by default
   stats_interval: 60               # seconds between Stats Reports
   sys_name: r1                     # the Initiation's sysName; the host name by default
   sys_descr: lab r1                # its sysDescr; "bgp4r VERSION" by default
@@ -645,8 +645,25 @@ Whatever a station sends back is read and dropped (section 3.2).
 copy of each peer's routes, outside the RIB, so `bmp:` needs no `rib:`.
 An UPDATE that RFC 7606 treats as withdraw withdraws its routes from
 that copy. The per-peer header has the L flag clear, V for an IPv6
-peer, and A when the session's AS_PATH is two octets wide. Post-policy,
-the Loc-RIB (RFC 9069) and Route Mirroring come later. So do a VRF's CE
+peer, and A when the session's AS_PATH is two octets wide.
+
+**`post_policy` is each route as the decision reads it**, after
+`Table#import`, with the L flag set on every message, a withdrawal
+included (RFC 7854 section 5). bgp4rd has no inbound policy a person
+writes, so it differs from pre-policy where `Table#import` changes a
+route: LOCAL_PREF from an external peer is dropped (RFC 4271 section
+5.1.5), and so is RFC 8097's community when `rpki:` is on. A route that
+`invalid: reject` keeps out of the decision is out of this view, since
+RFC 6811 section 3 puts the validation state in route policy, and a VRP
+change that moves it brings it in or takes it out. Those are counted
+in stat 0, prefixes rejected by inbound policy. `post_policy` needs the
+table: `rib: true`, or a key that builds it, such as `rpki:`; without it
+bgp4rd stops at start. A peer's dump is its pre-policy routes and their
+End-of-RIBs, then its post-policy routes and theirs, each view only if
+`monitor` lists it. A route kept stale through a graceful restart comes
+into the new session's post-policy view when the peer sends it again.
+
+The Loc-RIB (RFC 9069) and Route Mirroring come later. So do a VRF's CE
 sessions, which are not reported.
 
 **The Peer Down reasons**. 1, 3 and 4 are measured over loopback in
@@ -665,7 +682,8 @@ does. Both kinds reach the monitor as bgp4r's `notification` events,
 which come before the session goes down.
 
 **`show.bmp`** lists the stations: where, `up` or `connecting`, the
-sessions so far, the messages sent, since when, and the last error.
+sessions so far, the messages sent, since when, the last error, and the
+views monitored.
 Each station up and down, and each peer reported up and down, is a
 `bmp` event.
 
@@ -673,12 +691,16 @@ Each station up and down, and each peer reported up and down, is a
 {
   "rows": [
     {
-      "station": "127.0.0.1:41841",
+      "station": "127.0.0.1:43829",
       "state": "up",
       "sessions": 1,
-      "messages": 4,
-      "connected_at": "2026-11-27T21:47:19Z",
-      "last_error": null
+      "messages": 1,
+      "connected_at": "2026-11-29T09:56:30Z",
+      "last_error": null,
+      "monitor": [
+        "pre_policy",
+        "post_policy"
+      ]
     }
   ],
   "total": 1,
