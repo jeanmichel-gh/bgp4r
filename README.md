@@ -34,7 +34,31 @@ under test answers. `BGP::Fault::CATALOG` names the RFC 7606 cases and
 `lab/fault_matrix.rb` sends them all to a router.
 
 **Labs** run all of this in containers, alone or against FRR, BIRD and
-GoBGP. They are in `routescope/labs/`, for the routescope console.
+GoBGP. `bgp4r lab new DIR NAME` copies one into a folder of your own,
+and `bgp4r lab new` lists them.
+
+## The APIs
+
+Every server answers JSON, and each one lists its own API when asked.
+
+| Program | API | Ask it |
+| --- | --- | --- |
+| `bgp4rd` | JSON over a Unix socket | `bgp4r-cli --pretty api.info` |
+| `bgp4r-sim` | HTTP on 127.0.0.1:8080 | `curl 127.0.0.1:8080/api` |
+| `bgp4r-rtr` | HTTP on 127.0.0.1:8080 | `curl 127.0.0.1:8080/api` |
+| `bgp4r-bmp` | HTTP on 127.0.0.1:8080 | `curl 127.0.0.1:8080/api` |
+
+`api.info` lists `bgp4rd`'s methods and event kinds. `/api` lists a
+server's read paths, its action paths, and in `post_header` the header
+a POST needs, which a page from another site cannot send. `bgp4r-cli`
+calls any method by name, such as `bgp4r-cli --pretty show.peers`;
+`bgp4r-cli show bgp summary` is the same data as text. The three HTTP
+servers share a default port, so give each its own with `--api` to run
+them side by side.
+
+The servers list names only. What each method takes and answers is in
+`docs/daemon.md` ("The control API" and "The HTTP API"),
+`docs/rpki.md` and `docs/bmp.md`.
 
 ## Install
 
