@@ -1,0 +1,22 @@
+# r1, a bgp4rd in AS 65001: a monitored router (RFC 7854), reporting
+# its peer s1 to m1, a bgp4r-bmp, the router whose behaviour the lab
+# shows. bgp4r's docs/daemon.md and docs/bmp.md section 7 are the guide
+# to each key.
+#
+# bgp4rd dials m1, and `retry: 2` is the first wait after a failed dial,
+# so r1 reports soon if m1 starts after it; RFC 7854 section 3.2's 30 s
+# without it. `sys_name` is how m1's API names the router.
+router_id: 10.255.0.1
+as: 65001
+
+neighbors:
+  # s1 dials.
+  - address: 10.0.14.2
+    as: 65004
+    description: s1
+    capabilities: [as4_byte, route_refresh]
+
+bmp:
+  stations: [{ address: 10.0.16.2, port: 5000, retry: 2 }]
+  monitor: [pre_policy]
+  sys_name: r1

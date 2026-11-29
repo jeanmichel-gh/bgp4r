@@ -1,0 +1,39 @@
+# A scenario for routescope's Scenarios panel (docs/scenarios.md there).
+# The lab at rest: s1's sessions to r1 and r2 up, and s1's routes on
+# both. What m1 holds is gate.sh's checks: routescope has no driver for
+# a BMP station yet (routescope docs/design/bgp-operations-views.md
+# leaves it for later).
+name: Sessions up
+description: >-
+  s1, a bgp4r-sim, dials r1, a bgp4rd, and r2, FRR. Both report s1 to
+  m1, a bgp4r-bmp. s1 announces 10.4.1.0/24 and 10.4.2.0/24, and both
+  routers hold them; m1 holds the same routes from each. s1 withdraws
+  them at the end.
+timeout: 180
+
+steps:
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: established } }
+    within: 90
+  - expect: { bgp_session: { node: r2, peer: 10.0.24.2, state: established } }
+    within: 90
+
+  - bgp: announce
+    node: s1
+    prefixes: [10.4.1.0/24, 10.4.2.0/24]
+    as_path: [65010]
+  - expect: { bgp_prefix: { node: r1, prefix: 10.4.1.0/24, as_path: '65004 65010' } }
+    within: 30
+  - expect: { bgp_prefix: { node: r2, prefix: 10.4.1.0/24, as_path: '65004 65010' } }
+    within: 30
+  - expect: { bgp_prefix: { node: r1, prefix: 10.4.2.0/24 } }
+    within: 10
+  - expect: { bgp_prefix: { node: r2, prefix: 10.4.2.0/24 } }
+    within: 10
+
+  - bgp: withdraw
+    node: s1
+    prefixes: [10.4.1.0/24, 10.4.2.0/24]
+  - expect: { bgp_prefix: { node: r1, prefix: 10.4.1.0/24, present: false } }
+    within: 30
+  - expect: { bgp_prefix: { node: r2, prefix: 10.4.1.0/24, present: false } }
+    within: 30

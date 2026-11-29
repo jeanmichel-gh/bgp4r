@@ -594,6 +594,12 @@ and asserted there:
 - **No findings** but the two section 4 lists, `reserved_flags` and
   `unknown_stat`.
 
+FRR 10.7.1, measured in `routescope/labs/bmp-lab` on 2026-11-29,
+sends the AS_PATH as received, with no AS of its own in front. It
+sends a Peer Up for its Loc-RIB, peer type 3, with only pre-policy
+monitored, and no End-of-RIB for its peer, neither when the station's
+session begins nor after the peer comes back.
+
 bgp4rd's half of the interop is section 7.
 
 ## 7. BMP in bgp4rd

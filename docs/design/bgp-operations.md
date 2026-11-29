@@ -1920,6 +1920,25 @@ As built, `rpki-lab`, 2026-11-29:
   `c1`'s table; both come with `bgp-operations-views.md`.
 - `r1` needs no `rib:`: `show.routes` has `validation` without it.
 
+As built, `bmp-lab`, 2026-11-29:
+
+- The four nodes of the table. `s1` has one link to each router, and
+  `m1` one to each. `m1` is a plain Linux node in routescope, which has
+  no driver for a BMP station; its JSON lines are its `docker logs`.
+- `gate.sh` checks a BMP session from each router with `s1` up as its
+  peer; the same routes in both pre-policy views, with the same
+  attributes and AS_PATH, the next hop being `s1`'s address on each
+  link; a withdrawal; `s1`'s sessions stopped, a Peer Down from each
+  with the same reason, 4, and both views empty; then a Peer Up from
+  each, the routes again, and `r1`'s End-of-RIB. It runs in
+  `capture.yml`, and passed five runs in a row on ospflab.
+- **FRR 10.7.1 sends the AS_PATH as received.** 10.5.1 put its own AS
+  first (`docs/bmp.md` section 6), so the gate compares the AS_PATH too.
+- FRR 10.7.1 sent a Peer Up for its Loc-RIB though only pre-policy is
+  monitored, and no End-of-RIB for `s1`, neither when the station's
+  session began nor after `s1` came back. The gate checks `r1`'s only.
+- One scenario, `sessions-up`, passed through routescope on ospflab.
+
 ## Measurements
 
 On ospflab, 2026-11-25, kernel 7.0.0-43-generic, aarch64.
