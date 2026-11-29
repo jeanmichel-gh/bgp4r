@@ -32,6 +32,6 @@ Gem::Specification.new do |s|
   s.add_dependency 'bfd4r'
   s.files =  `git ls-files -z`.split("\x0")
   s.test_files = `git ls-files test -z`.split("\x0")
-  s.extra_rdoc_files = ["LICENSE.txt","README.rdoc"] + `git ls-files bgp -z`.split("\x0")
+  s.extra_rdoc_files = ["LICENSE.txt","README.md"] + `git ls-files bgp -z`.split("\x0")
 end
 
