@@ -1,0 +1,23 @@
+# c1, a bgp4r-rtr: the RTR cache of r1 and r2 (RFC 8210). bgp4r's
+# docs/rpki.md section 4 is the guide to each key.
+#
+# Three VRPs give s1's three prefixes their states (RFC 6811 section 2):
+#   10.1.0.0/24  Valid     a VRP for AS 65004, s1's AS, Matches it
+#   10.2.0.0/24  Invalid   a VRP Covers it, for AS 65099, so none Matches
+#   10.3.0.0/24  NotFound  no VRP Covers it
+# The third VRP, 10.9.0.0/16, Covers none of them, so the table at rest
+# has more than the routes need. gate.sh changes the table through the
+# HTTP API, which is what flips a state.
+#
+# `notify_every: 1` breaks section 8.2's MUST of one Serial Notify a
+# minute, and the log says so: the gate changes the table twice in a
+# few seconds and should not wait a minute for the second.
+#
+# The HTTP API binds 127.0.0.1:8080, the default, reached with docker
+# exec.
+listen: 0.0.0.0:323
+notify_every: 1
+vrps:
+  - { prefix: 10.1.0.0/24, asn: 65004 }
+  - { prefix: 10.2.0.0/24, asn: 65099 }
+  - { prefix: 10.9.0.0/16, max_length: 24, asn: 65099 }

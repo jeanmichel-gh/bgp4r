@@ -1,0 +1,22 @@
+# r1, a bgp4rd in AS 65001: origin validation (RFC 6811) from c1's
+# VRPs (RFC 8210), the router whose behaviour the lab shows. bgp4r's
+# docs/daemon.md and docs/rpki.md section 5 are the guide to each key.
+#
+# `invalid: accept`, the default, keeps an Invalid route in the
+# decision (RFC 6811 section 2), as r2 does, so the two hold the same
+# routes and differ, if at all, only in the state each gives them.
+# `retry: 2` is the wait between connections to c1 before c1 gives its
+# own Retry Interval.
+router_id: 10.255.0.1
+as: 65001
+
+neighbors:
+  # s1 dials.
+  - address: 10.0.14.2
+    as: 65004
+    description: s1
+    capabilities: [as4_byte, route_refresh]
+
+rpki:
+  caches: [{ address: 10.0.15.2, port: 323, preference: 1, retry: 2 }]
+  invalid: accept
