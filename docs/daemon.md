@@ -1901,7 +1901,7 @@ BoRR came and whose EoRR has not, as `{"afi": 1, "safi": 1}`. A new
 session starts at zero. Other rows have no such key.
 
 **A route marked stale says so on its row**: `stale` is `refresh`
-while it waits for its EoRR, on the rows of `show.rib`, `show.adj_in`,
+while it waits for its EoRR, on the rows of `show.routes`, `show.rib`, `show.adj_in`,
 `show.vpn`, `show.vrf`, `show.evpn`, `show.link_state` and
 `show.unreachability`. A fresh route's row has no such key. `restart`
 is a route kept through a peer's graceful restart; `long_lived` a route

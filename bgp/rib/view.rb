@@ -165,7 +165,7 @@ module BGP
             { :prefix => p }.merge(fields(best))
                             .merge(:paths => @table.candidates(p).size, :best => true,
                                    :decided_by => result && result.reason)
-                            .merge(validation(best))
+                            .merge(stale(best)).merge(validation(best))
           end
         end
       end
