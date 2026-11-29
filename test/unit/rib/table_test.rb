@@ -399,8 +399,21 @@ class TestBgpRibTable < Test::Unit::TestCase
     view = @rib.view
     assert_equal('refresh', view.rib('10.1.0.0/16').first[:paths].first[:stale])
     assert_equal('refresh', view.adj_in('10.0.0.2').first[:stale])
+    assert_equal('refresh', view.routes('10.1.0.0/16').first[:stale], 'the best route per prefix too')
     @rib.announce(route(E1, '10.1.0.0/16', med: 3))
     assert_equal(false, view.adj_in('10.0.0.2').first.key?(:stale), 'a fresh row has no key')
+    assert_equal(false, view.routes('10.1.0.0/16').first.key?(:stale), 'a fresh row has no key')
+  end
+
+  # LLGR_STALE on the best route's row, as on the others (RFC 9494
+  # section 3.2), and no key on a route without it.
+  def test_show_routes_says_llgr_stale
+    r = route(E1, '10.1.0.0/16')
+    @rib.announce(Route.new(r.prefix, Path_attribute.new(r.path_attribute.encode(true), true) << Communities.new(:llgr_stale), E1))
+    @rib.announce(route(E1, '10.2.0.0/16'))
+    view = @rib.view
+    assert_equal(true, view.routes('10.1.0.0/16').first[:llgr_stale])
+    assert_equal(false, view.routes('10.2.0.0/16').first.key?(:llgr_stale))
   end
 
   # RFC 4724 section 4.2 on the table: the kept family is marked
