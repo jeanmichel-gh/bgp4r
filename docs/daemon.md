@@ -316,7 +316,7 @@ rpki:                              # origin validation, RFC 6811; docs/rpki.md
 
 bmp:                               # BMP, RFC 7854; docs/bmp.md
   stations: [{ address: 10.0.0.9, port: 5000 }]   # bgp4rd dials each
-  monitor: [pre_policy]            # pre_policy, post_policy; pre_policy by default
+  monitor: [pre_policy]            # pre_policy, post_policy, loc_rib; pre_policy by default
   stats_interval: 60               # seconds between Stats Reports
   sys_name: r1                     # the Initiation's sysName; the host name by default
 ```
@@ -338,7 +338,8 @@ community. docs/rpki.md section 5 has it all.
 7854): a Peer Up with both OPENs, the routes as received, each UPDATE
 after, a Peer Down with its reason, stats, and a Termination when
 bgp4rd stops. With `monitor: [post_policy]` too, each route as the
-decision reads it, with the L flag set; that needs the table. bgp4rd
+decision reads it, with the L flag set. With `loc_rib`, the table's
+best routes as one emulated peer (RFC 9069). Both need the table. bgp4rd
 dials each station, backing off 30 s to 720 s, and `show.bmp` lists
 them. docs/bmp.md section 7 has it all.
 

@@ -1783,8 +1783,8 @@ the matrix records what each station does rather than asserting it.
 ### 8d and 8e, post-policy and the Loc-RIB (design, 2026-11-29)
 
 Approved 2026-11-29, with the five questions' drafted answers as the
-owner's. Not built. Two small pull requests after 8c, and `bmp-lab`
-gains both.
+owner's. Built, 8d and 8e, in two small pull requests after 8c;
+`bmp-lab` gains both next.
 
 **The RFCs, read.** RFC 7854 section 2 defines the post-policy
 Adj-RIB-In as "the result of applying inbound policy to an Adj-RIB-In,
@@ -1915,6 +1915,41 @@ above, does not, which the gate records rather than asserts.
   `bgp4r-bmp`: LOCAL_PREF in pre-policy and not in post-policy, the rest
   the same, L on every post-policy message). FRR's post-policy beside it
   waits for `bmp-lab`, after 8e.
+
+### As built (8e)
+
+- **`Table#on_change`** drives it, as the spec has it. The monitor keeps
+  its own copy of the Loc-RIB with each route's install time, so a dump
+  under the monitor's lock reads nothing from the table. What the table
+  holds when the monitor begins is copied under the table's lock as the
+  listener goes on, so no change falls between; those routes have a
+  timestamp of zero, RFC 9069 section 5.1's "unavailable".
+- **The two unicast families, always.** The fabricated OPEN has a
+  Multiprotocol capability for IPv4 unicast and one for IPv6 unicast,
+  the two the global table holds, and not only those it holds routes
+  of now. So a first IPv6 route needs no new Peer Up, which section
+  6.1.3 would ask for. Stat 10 is sent for both, and an End-of-RIB for
+  both ends the dump.
+- **My AS is 23456** (RFC 6793 section 9) when our AS needs four
+  octets; the 4-octet AS capability carries it. Hold time 0.
+- **The Peer Down, reason 6 with "global"**, goes just before each
+  station's Termination, as the Loc-RIB peer is up as long as the
+  station's session is.
+- **No path ID**: one best path per prefix, and no ADD-PATH capability.
+- **An IPv6 route's next hop is `::`** when it has no IPv6 one, as a
+  route bgp4rd originates has its router ID; its NEXT_HOP attribute is
+  left out.
+- **When a peer goes, the Loc-RIB follows the decision**: each prefix
+  that peer was best for is replaced or withdrawn. FRR 10.7.1 keeps
+  them, measured above.
+- Tested: `test/unit/daemon/bmp_test.rb` (the Loc-RIB peer's header,
+  Peer Up and Peer Down against sections 5.1 to 5.3, a four-octet AS,
+  each change of best route, our own routes in IPv4 and IPv6, the dump
+  with its install times and End-of-RIBs, stats 8 and 10, stop), and
+  `test/functional/bmp_daemon_test.rb` (bgp4rd to `bgp4r-bmp`: our own
+  route and the sim's, LOCAL_PREF in pre-policy and not in the Loc-RIB,
+  a withdrawal, the sim going, and no finding from the station). FRR's
+  Loc-RIB beside it is `bmp-lab`'s, next.
 
 ### routescope shows
 

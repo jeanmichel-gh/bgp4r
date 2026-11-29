@@ -399,8 +399,8 @@ module Features
 
     'bmp-daemon' => {
       :area  => 'session',
-      :about => 'bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, the Adj-RIB-In as received and after policy, each UPDATE, a Peer Down with its reason, stats and a Termination',
-      :rfc   => 'RFC 7854 sections 2, 3, 4.3 to 4.10 and 5',
+      :about => 'bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, the Adj-RIB-In as received and after policy, each UPDATE, a Peer Down with its reason, stats and a Termination, and the Loc-RIB as an emulated peer',
+      :rfc   => 'RFC 7854 sections 2, 3, 4.3 to 4.10 and 5; RFC 9069 sections 4 and 5',
       :doc   => 'docs/bmp.md',
       :unit  => %w[daemon/bmp_test bmp/routes_test bmp/station_test rib/table_test],
       :functional => %w[bmp_daemon_test],

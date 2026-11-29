@@ -610,7 +610,7 @@ and reports each peer of its global table to it.
 ```yaml
 bmp:
   stations: [{ address: 10.0.0.9, port: 5000 }]   # bgp4rd dials each
-  monitor: [pre_policy]            # pre_policy, post_policy; pre_policy by default
+  monitor: [pre_policy]            # pre_policy, post_policy, loc_rib; pre_policy by default
   stats_interval: 60               # seconds between Stats Reports
   sys_name: r1                     # the Initiation's sysName; the host name by default
   sys_descr: lab r1                # its sysDescr; "bgp4r VERSION" by default
@@ -623,7 +623,9 @@ at start, as any bad key does.
 
 **What a station gets** (section 3.3):
 
-1. An Initiation with sysDescr and sysName.
+1. An Initiation with sysDescr and sysName; with `loc_rib`, the
+   Loc-RIB peer's Peer Up, its routes and an End-of-RIB for each family
+   (below).
 2. For each Established peer, a Peer Up with both OPENs, bgp4rd's and
    the peer's, and the session's addresses and ports. Then that peer's
    Adj-RIB-In, one Route Monitoring per route, and an End-of-RIB for
@@ -634,7 +636,8 @@ at start, as any bad key does.
    three stats: the routes kept (type 7), and the UPDATEs and prefixes
    treated as withdraw (types 11 and 12, RFC 7606).
 6. A Termination, reason 0, "Session administratively closed", when
-   bgp4rd stops.
+   bgp4rd stops; with `loc_rib`, the Loc-RIB peer's Peer Down just
+   before it.
 
 A station that connects late gets the same start, so the dump is the
 routes as they are then. Everything is queued in one order under one
@@ -663,8 +666,70 @@ End-of-RIBs, then its post-policy routes and theirs, each view only if
 `monitor` lists it. A route kept stale through a graceful restart comes
 into the new session's post-policy view when the peer sends it again.
 
-The Loc-RIB (RFC 9069) and Route Mirroring come later. So do a VRF's CE
-sessions, which are not reported.
+**`loc_rib` is the global table's best routes** (RFC 9069), as one
+emulated peer of type 3: a zero distinguisher and peer address, our AS
+and router ID, and the F flag clear, since nothing is filtered (section
+5.1 and 4.2). It comes up with each station's session, right after the
+Initiation, and goes down only before the Termination. Its Peer Up has
+zero local address and ports, the same fabricated OPEN sent and
+received, and the VRF/Table Name TLV "global" (section 5.2). The OPEN
+has our router ID, the 4-octet AS capability, and a Multiprotocol one
+for IPv4 unicast and one for IPv6 unicast, the two families the table
+holds; My AS is 23456 when ours needs four octets (RFC 6793). Its Peer
+Down is reason 6 with the same TLV (section 5.3).
+
+Each change of the table's best route is one Route Monitoring, with no
+state compression: the new best as decided, before export, or a
+withdrawal when the prefix has none. Its timestamp is when the route was
+installed; a route the table held before the monitor began has zero,
+section 5.1's "unavailable". bgp4rd's own routes (`originate:`) are in
+it, as section 4.2 says they must be, and an IPv6 one carries `::` as
+its next hop. A best path has no path ID here. When a peer goes, its
+routes leave the Loc-RIB as the decision replaces or withdraws them;
+FRR 10.7.1 keeps them (section 6). The dump is the Loc-RIB peer's Peer
+Up, each best route, and an End-of-RIB for each family. Every
+`stats_interval`, the Loc-RIB peer's Stats Report has stat 8, the routes
+in the Loc-RIB, and stat 10 for each family. `loc_rib` needs the table,
+as `post_policy` does.
+
+Only the global table is a Loc-RIB here: the VPN, EVPN and VRF tables,
+each an instance of its own (RFC 9069 section 6.1.1), come later. So do
+Route Mirroring and a VRF's CE sessions, which are not reported.
+
+`bgp4r-bmp`'s `/api/routes?view=loc_rib` from a bgp4rd with
+`monitor: [pre_policy, loc_rib]`, `sys_name: r1` and one `originate:`
+route, and no peer up:
+
+```json
+{
+  "routes": [
+    {
+      "router": "127.0.0.1:47640",
+      "sys_name": "r1",
+      "peer": {
+        "peer_type": 3,
+        "distinguisher": "0000000000000000",
+        "address": "0.0.0.0",
+        "asn": 65000,
+        "bgp_id": "10.0.0.3"
+      },
+      "view": "loc_rib",
+      "afi": 1,
+      "safi": 1,
+      "nlri": {
+        "prefix": "203.0.113.0/24"
+      },
+      "next_hop": "10.0.0.3",
+      "path_attributes": {
+        "origin": "igp",
+        "as_path": {
+        },
+        "next_hop": "10.0.0.3"
+      }
+    }
+  ]
+}
+```
 
 **The Peer Down reasons**. 1, 3 and 4 are measured over loopback in
 `test/functional/bmp_daemon_test.rb`, and 2 is tested on its own in
@@ -691,15 +756,15 @@ Each station up and down, and each peer reported up and down, is a
 {
   "rows": [
     {
-      "station": "127.0.0.1:43829",
+      "station": "127.0.0.1:44061",
       "state": "up",
       "sessions": 1,
-      "messages": 1,
-      "connected_at": "2026-11-29T09:56:30Z",
+      "messages": 5,
+      "connected_at": "2026-11-29T12:30:51Z",
       "last_error": null,
       "monitor": [
         "pre_policy",
-        "post_policy"
+        "loc_rib"
       ]
     }
   ],
