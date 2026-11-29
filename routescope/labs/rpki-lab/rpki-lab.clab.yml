@@ -1,0 +1,91 @@
+# rpki-lab: route origin validation (RFC 6811) with r1, a bgp4rd, and
+# r2, FRR, each taking the VRPs of c1, a bgp4r-rtr cache, over RTR (RFC
+# 8210). bgp4r's docs/design/bgp-operations.md, "Labs".
+#
+#                     s1 (bgp4r-sim, AS 65004)
+#               10.0.14.2 eth1        eth2 10.0.24.2
+#                   /                        \
+#   10.0.14.1 eth1 r1 (bgp4rd, AS 65001)   r2 (FRR 10.7.1, AS 65002) eth1 10.0.24.1
+#   10.0.15.1 eth2  \                        / eth2 10.0.25.1
+#                10.0.15.2 eth1        eth2 10.0.25.2
+#                     c1 (bgp4r-rtr, the RTR cache)
+#
+#   link      prefix          ends
+#   r1 - s1   10.0.14.0/30    r1:eth1 .1    s1:eth1 .2
+#   r1 - c1   10.0.15.0/30    r1:eth2 .1    c1:eth1 .2
+#   r2 - s1   10.0.24.0/30    r2:eth1 .1    s1:eth2 .2
+#   r2 - c1   10.0.25.0/30    r2:eth2 .1    c1:eth2 .2
+#
+# s1 announces a Valid, an Invalid and a NotFound prefix to both
+# routers; r1 and r2 must give each the same state, and follow c1 when
+# its table changes. gate.sh is the check.
+#
+# All three bgp4r nodes come from bgp4r-lab:latest, the root
+# Dockerfile's `lab-node` stage, and are told apart by their command.
+#
+#   docker build --target lab-node --build-context bfd4r=../bfd4r -t bgp4r-lab:latest .
+#   sudo containerlab deploy -t routescope/labs/rpki-lab/rpki-lab.clab.yml
+#   LAB=rpki-lab routescope/labs/rpki-lab/gate.sh
+#   sudo containerlab destroy -t routescope/labs/rpki-lab/rpki-lab.clab.yml
+name: rpki-lab
+
+topology:
+  nodes:
+
+    r1:
+      kind: linux
+      image: bgp4r-lab:latest
+      cmd: exe/bgp4rd -f /etc/bgp4r/bgp4rd.yml -s /run/bgp4r/bgp4rd.sock -l -
+      labels:
+        routescope.kind: bgp4r
+        routescope.protocols: bgp
+      binds:
+        - r1/bgp4rd.yml:/etc/bgp4r/bgp4rd.yml
+      exec:
+        - ip addr add 10.0.14.1/30 dev eth1
+        - ip addr add 10.0.15.1/30 dev eth2
+
+    r2:
+      kind: linux
+      image: quay.io/frrouting/frr:10.7.1
+      labels:
+        routescope.kind: frr
+        routescope.protocols: bgp
+      binds:
+        - r2/daemons:/etc/frr/daemons
+        - r2/frr.conf:/etc/frr/frr.conf
+        - r2/vtysh.conf:/etc/frr/vtysh.conf
+
+    # The API binds 127.0.0.1:8080, s1/sim.yml says why.
+    s1:
+      kind: linux
+      image: bgp4r-lab:latest
+      cmd: exe/bgp4r-sim /lab/sim.yml -l -
+      labels:
+        routescope.kind: bgp4r-sim
+        routescope.protocols: bgp
+      binds:
+        - s1:/lab
+      exec:
+        - ip addr add 10.0.14.2/30 dev eth1
+        - ip addr add 10.0.24.2/30 dev eth2
+
+    # routescope has no driver for an RTR cache, so c1 is a plain Linux
+    # node there.
+    c1:
+      kind: linux
+      image: bgp4r-lab:latest
+      cmd: exe/bgp4r-rtr /lab/rtr.yml -l -
+      labels:
+        routescope.kind: linux
+      binds:
+        - c1:/lab
+      exec:
+        - ip addr add 10.0.15.2/30 dev eth1
+        - ip addr add 10.0.25.2/30 dev eth2
+
+  links:
+    - endpoints: ["r1:eth1", "s1:eth1"]
+    - endpoints: ["r1:eth2", "c1:eth1"]
+    - endpoints: ["r2:eth1", "s1:eth2"]
+    - endpoints: ["r2:eth2", "c1:eth2"]

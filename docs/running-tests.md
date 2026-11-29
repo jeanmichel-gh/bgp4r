@@ -21,7 +21,7 @@ amounts. Measured 2026-11-03:
 |---|---|---:|---|---|
 | unit | Ruby | 206 | 21s | `ruby test/run_unit.rb` |
 | functional | a loopback socket | 38 | 18s | one file at a time, below |
-| lab | gobgpd, FRR, Docker or root | 51 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
+| lab | gobgpd, FRR, Docker or root | 52 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
 
 **The first two tiers together are under a minute and need nothing
 installed.** That is worth knowing before reaching for a lab test.
@@ -117,7 +117,7 @@ Deciding and advertising routes.
 
 | Feature | unit | func | lab | What |
 |---|---:|---:|---:|---|
-| `rpki-origin-validation` | 6 | 1 | 1 | bgp4rd's rpki: key: an RTR client per cache, the VRPs of the preferred caches, and each unicast route's state, Valid, Invalid or NotFound |
+| `rpki-origin-validation` | 6 | 1 | 2 | bgp4rd's rpki: key: an RTR client per cache, the VRPs of the preferred caches, and each unicast route's state, Valid, Invalid or NotFound |
 | `rpki-policy` | 5 | 1 | 0 | rpki:'s invalid: prefer_less and reject in the decision, a VRP change decided again, and mark_ibgp's origin validation state community |
 | `rib` | 7 | 1 | 0 | Adj-RIB-In, the decision process and the Loc-RIB |
 | `vpn-table` | 3 | 1 | 1 | The VPN table: VPN-IPv4 and VPN-IPv6 routes received (SAFI 128), keyed on RD and prefix, best path per key, reflected between PEs |
@@ -781,6 +781,7 @@ bgp4rd's rpki: key: an RTR client per cache, the VRPs of the preferred caches, a
 - 6 unit files, 1 functional
 - lab:
   - `rpki_frr_test`, needs frr
+  - `rpki_lab_topology_test`
 
 ```
 ruby test/run_feature.rb rpki-origin-validation
@@ -1221,5 +1222,5 @@ test file has to be tagged before the suite is green again, which is
 the same arrangement `test/unit/lab_groups_test.rb` has with the CI
 matrix.
 
-295 of 295 test files are tagged. The
+296 of 296 test files are tagged. The
 remainder, if any, is what the guard names.

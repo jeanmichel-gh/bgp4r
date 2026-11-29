@@ -1,0 +1,39 @@
+# A scenario for routescope's Scenarios panel (docs/scenarios.md there).
+# The lab at rest: s1's sessions to r1 and r2 up, and s1's three
+# prefixes reaching both. The states each router gives them are
+# gate.sh's checks: routescope has no condition on a route's validation
+# yet (routescope docs/design/bgp-operations-views.md brings one).
+name: Sessions up
+description: >-
+  s1, a bgp4r-sim, dials r1, a bgp4rd, and r2, FRR. Both take the VRPs
+  of c1, a bgp4r-rtr. s1 announces 10.1.0.0/24, Valid by c1's table,
+  10.2.0.0/24, Invalid, and 10.3.0.0/24, NotFound, and both routers
+  hold all three, since neither rejects an Invalid route. s1 withdraws
+  them at the end.
+timeout: 180
+
+steps:
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: established } }
+    within: 90
+  - expect: { bgp_session: { node: r2, peer: 10.0.24.2, state: established } }
+    within: 90
+
+  - bgp: announce
+    node: s1
+    prefixes: [10.1.0.0/24, 10.2.0.0/24, 10.3.0.0/24]
+  - expect: { bgp_prefix: { node: r1, prefix: 10.2.0.0/24, as_path: '65004' } }
+    within: 30
+  - expect: { bgp_prefix: { node: r2, prefix: 10.2.0.0/24, as_path: '65004' } }
+    within: 30
+  - expect: { bgp_prefix: { node: r1, prefix: 10.3.0.0/24 } }
+    within: 10
+  - expect: { bgp_prefix: { node: r2, prefix: 10.1.0.0/24 } }
+    within: 10
+
+  - bgp: withdraw
+    node: s1
+    prefixes: [10.1.0.0/24, 10.2.0.0/24, 10.3.0.0/24]
+  - expect: { bgp_prefix: { node: r1, prefix: 10.2.0.0/24, present: false } }
+    within: 30
+  - expect: { bgp_prefix: { node: r2, prefix: 10.2.0.0/24, present: false } }
+    within: 30

@@ -6,7 +6,7 @@ name: Capture
 # routescope's BGP driver commands, to the job log. Runs on demand, and on
 # a push that changes the lab or this file.
 #
-# It is also the one place bgp4r-lab, rr-lab, fwd-lab, bfd-frr-lab and gr-lab are deployed
+# It is also the one place bgp4r-lab, rr-lab, fwd-lab, bfd-frr-lab, gr-lab and rpki-lab are deployed
 # at all, so a lab that does not come up fails here first. One job per
 # lab, each on its own runner.
 on:
@@ -149,3 +149,29 @@ jobs:
         if: failure()
         run: |
           for n in r1 r2 r3 s1; do echo "--- $n"; docker logs --tail 80 clab-gr-lab-$n 2>&1 || true; done
+
+  # rpki-lab, route origin validation on bgp4rd r1 and FRR 10.7.1 r2,
+  # both from the VRPs of c1, a bgp4r-rtr. Its gate.sh checks that both
+  # give s1's three prefixes the same state, then changes c1's table and
+  # checks that both follow.
+  rpki-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # bfd4r, the lab-node image's build context: a sibling checkout.
+      - run: git clone -q --depth 1 https://github.com/jeanmichel-gh/bfd4r ../bfd4r
+      - name: containerlab and images
+        run: |
+          bash -c "$(curl -sL https://get.containerlab.dev)"
+          docker pull -q quay.io/frrouting/frr:10.7.1
+          lab/bases.sh Dockerfile
+          docker build -q --target lab-node --build-context bfd4r=../bfd4r -t bgp4r-lab:latest .
+      - name: rpki-lab up
+        run: sudo containerlab deploy -t routescope/labs/rpki-lab/rpki-lab.clab.yml
+      - name: gate
+        run: bash routescope/labs/rpki-lab/gate.sh
+      - name: logs on failure
+        if: failure()
+        run: |
+          for n in r1 r2 s1 c1; do echo "--- $n"; docker logs --tail 80 clab-rpki-lab-$n 2>&1 || true; done

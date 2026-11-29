@@ -356,7 +356,7 @@ module Features
       :doc   => 'docs/rpki.md',
       :unit  => %w[rtr/client_test rtr/vrps_test daemon/rpki_test rtr/validation_test fault_test daemon/cli_doc_test],
       :functional => %w[rpki_daemon_test],
-      :lab   => %w[rpki_frr_test],
+      :lab   => %w[rpki_frr_test rpki_lab_topology_test],
     },
 
     'rpki-fault-matrix' => {

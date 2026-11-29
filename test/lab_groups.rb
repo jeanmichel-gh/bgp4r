@@ -199,6 +199,7 @@ module LabGroups
       gr_lab_topology_test
       log_level_test
       routegen_loopback_test
+      rpki_lab_topology_test
       rr_lab_topology_test
       speaker_router_test
       speaker_test

@@ -1898,6 +1898,28 @@ As built, `gr-lab`, 2026-11-28:
   topology runs watchfrr itself.
 - routescope's CI lane for it is routescope's change, after #420.
 
+As built, `rpki-lab`, 2026-11-29:
+
+- The four nodes of the table. `s1` has one link to each router, and
+  `c1` one to each, so each router reaches its cache on a link of its
+  own. `c1` is a plain Linux node in routescope, which has no driver
+  for an RTR cache.
+- `c1`'s three VRPs make `s1`'s 10.1.0.0/24 Valid, 10.2.0.0/24 Invalid
+  and 10.3.0.0/24 NotFound. Neither router rejects an Invalid route, so
+  both hold all three and the gate compares only the states.
+- `gate.sh` checks both routers synchronised with three VRPs; the three
+  states, the same on `r1` (`validation`) and `r2`
+  (`rpkiValidationState`); a change through `c1`'s `POST /api/vrps`
+  that moves each prefix to another state, followed by both; and the
+  file's table again. It runs in `capture.yml`, and passed five runs in
+  a row on ospflab.
+- `c1` has `notify_every: 1`, under RFC 8210 section 8.2's minute, so
+  the gate's second change is not held back a minute.
+- One scenario, `sessions-up`, passed through routescope on ospflab.
+  routescope has no condition on `validation` and no step that changes
+  `c1`'s table; both come with `bgp-operations-views.md`.
+- `r1` needs no `rib:`: `show.routes` has `validation` without it.
+
 ## Measurements
 
 On ospflab, 2026-11-25, kernel 7.0.0-43-generic, aarch64.

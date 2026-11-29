@@ -1,0 +1,26 @@
+# s1, a bgp4r-sim in AS 65004: the origin of the three prefixes whose
+# validation states the lab shows. gate.sh announces them through its
+# HTTP API to both routers at once, each with its own address as the
+# next hop, since no next_hop is given.
+#
+# s1 has one link to each router, so it has no local_address: each
+# session leaves from the address on the link to its peer.
+#
+# `api:` binds the loopback, which routescope's Drivers::Bgp4rSim
+# reaches with docker exec.
+router_id: 10.255.0.4
+as: 65004
+api: 127.0.0.1:8080
+
+neighbors:
+  - address: 10.0.14.1
+    as: 65001
+    description: r1
+    connect: true
+    capabilities: [as4_byte, route_refresh]
+
+  - address: 10.0.24.1
+    as: 65002
+    description: r2
+    connect: true
+    capabilities: [as4_byte, route_refresh]
