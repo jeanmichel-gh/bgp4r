@@ -243,6 +243,24 @@ class TestBgpRibMacvrfs < Test::Unit::TestCase
     assert_equal([L2, true], @m.mac_rows(100).first.values_at('vtep', 'sticky'), 'sticky')
   end
 
+  # One MAC local in two MAC-VRFs, as a host's VLAN devices share their
+  # parent's MAC (routescope docs/design/evpn-vlan-labs.md): a route
+  # under each RD, and a claim in one VNI moves the MAC in that VNI only.
+  def test_one_mac_local_in_two_macvrfs
+    @vtep.learn(100, H1, 'eth2.100')
+    @vtep.learn(200, H1, 'eth2.200')
+    @m.sync!
+    assert_equal([[100, "#{L1}:100", ['65000:100']], [200, "#{L1}:200", ['65000:200']]],
+                 @m.exports.select { |e| e.route_type == 2 && e.mac == H1 }.collect { |e| [e.vni, e.rd, e.route_targets] })
+    @vtep.orders.clear
+    send_routes(L2, [type2([L2, 200], H1, vni: 200)], ecs: ecs(rt: 200, seq: 7))
+    assert_equal([[3, nil, nil], [2, H1, nil]], sent(100), 'VNI 100 still sends its route')
+    assert_equal([[3, nil, nil]], sent(200), 'VNI 200 withdrew its route')
+    assert_equal([[H1, 'local', nil, nil]], @m.mac_rows(100).collect { |r| r.values_at('mac', 'place', 'vtep', 'seq') })
+    assert_equal([[H1, 'remote', L2, 7]], @m.mac_rows(200).collect { |r| r.values_at('mac', 'place', 'vtep', 'seq') })
+    assert_equal([['mac.add', { 'vni' => 200, 'mac' => H1, 'vtep' => L2, 'seq' => 7 }]], @vtep.orders)
+  end
+
   # RFC 1982 section 3.2: after 4294967295 comes 0.
   def test_the_sequence_wraps
     send_routes(L2, [type2([L2, 100], H2)], ecs: ecs(seq: 0xffffffff))
