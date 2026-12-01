@@ -178,6 +178,34 @@ class TestBgpSrv6VrfNetns < Test::Unit::TestCase
     end
   end
 
+  # A ping that has to cross, with the kernel's state in the failure: a
+  # CI runner's kernel is not ospflab's, and a bare `false` says nothing
+  # about which half lost the packet.
+  def assert_ping(what, *args)
+    return assert(true) if ping(*args)
+    flunk("#{what}: no reply\n#{diagnose}")
+  end
+
+  def diagnose
+    sys = %w[net.vrf.strict_mode net.ipv4.conf.all.rp_filter net.ipv4.conf.default.rp_filter
+             net.ipv6.conf.all.seg6_enabled net.ipv6.conf.all.forwarding net.ipv4.ip_forward
+             net.ipv4.conf.all.forwarding]
+    out = ["kernel #{`uname -r`.strip}"]
+    %w[pe1 pe2].each do |pe|
+      out << "== #{pe}"
+      out << sys.collect { |k| "#{k}=#{read(pe, 'sysctl', '-n', k).strip}" }.join(' ')
+      out << read(pe, 'ip', '-s', '-6', 'route', 'show', 'proto', 'all').lines.grep(/seg6/).join
+      out << read(pe, 'ip', '-s', '-6', 'route').lines.grep(/seg6local/).join
+      out << "vrf A: " + read(pe, 'ip', 'route', 'show', 'vrf', 'A').lines.join(' | ')
+      out << "vrf A v6: " + read(pe, 'ip', '-6', 'route', 'show', 'vrf', 'A').lines.join(' | ')
+      out << "links: " + read(pe, 'ip', '-br', 'link').lines.join(' | ')
+      out << "rp_filter per dev: " + read(pe, 'sh', '-c', 'grep . /proc/sys/net/ipv4/conf/*/rp_filter').lines.join(' ')
+      out << "snmp6 Ip6InNoRoutes/Discards: " + read(pe, 'sh', '-c', 'grep -E "Ip6InNoRoutes|Ip6InDiscards|Ip6InAddrErrors|Ip6InHdrErrors|Ip6OutNoRoutes" /proc/net/snmp6').lines.join(' ')
+      out << "ipv4 stats: " + read(pe, 'sh', '-c', 'grep -A1 "^Ip:" /proc/net/snmp').lines.join(' ')
+    end
+    out.join("\n")
+  end
+
   def ping(*args)
     ns('ce1', 'ping', *args, '-c', '2', '-W', '1', '-i', '0.2')
   end
@@ -201,8 +229,8 @@ class TestBgpSrv6VrfNetns < Test::Unit::TestCase
                  rows.collect { |r| r.values_at('transport', 'sid', 'gateway', 'dev') })
     v4 = JSON.parse(read('pe1', 'ip', '-j', 'route', 'show', 'vrf', 'A', 'proto', 'bgp')).first
     assert_equal({ 'encap_type' => 'seg6', 'mode' => 'encap', 'segs' => [SID2] }, v4['encap'])
-    assert(ping('192.168.2.2'), 'IPv4 from ce1 to ce2')
-    assert(ping('-6', '2001:db8:2::2'), 'IPv6 from ce1 to ce2')
+    assert_ping('IPv4 from ce1 to ce2', '192.168.2.2')
+    assert_ping('IPv6 from ce1 to ce2', '-6', '2001:db8:2::2')
     assert_operator(sid_packets('pe2', SID2), :>=, 4, "pe2's SID decapsulated what was sent to it")
     # Each sync reads the VRF back and forgets a route the kernel does
     # not hold as sent (VrfFib.same?), so a read back that disagreed
@@ -230,7 +258,7 @@ class TestBgpSrv6VrfNetns < Test::Unit::TestCase
     assert(!ping('192.168.2.2'), 'no route in the VRF, no ping')
     ns!('pe1', 'ip', '-6', 'route', 'add', LOCATOR2, 'via', 'fc00:12::2')
     @l3vpn.sync!
-    assert(ping('192.168.2.2'), 'back once the locator is routed')
+    assert_ping('back once the locator is routed', '192.168.2.2')
   end
 
   # The SID moves (a function changes, as the srv6_sid_moves behaviour of
@@ -244,7 +272,7 @@ class TestBgpSrv6VrfNetns < Test::Unit::TestCase
     @l3vpn.sync!
     v4 = JSON.parse(read('pe1', 'ip', '-j', 'route', 'show', 'vrf', 'A', 'proto', 'bgp')).first
     assert_equal(['fc00:0:2:e001::'], v4['encap']['segs'])
-    assert(ping('192.168.2.2'))
+    assert_ping('toward the new SID', '192.168.2.2')
     assert_operator(sid_packets('pe2', 'fc00:0:2:e001::'), :>=, 2)
   end
 end
