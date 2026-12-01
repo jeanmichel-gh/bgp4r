@@ -1,23 +1,26 @@
 # A scenario for routescope's Scenarios panel (docs/scenarios.md there).
-# The lab at rest: every session of r1 up, each with its protection
-# (gate.sh checks those), and a route from each speaker reaching r3
-# through r1.
+# The lab at rest: every session up, each with its protection and
+# graceful restart, and a route from each speaker reaching r3 through
+# r1.
 name: Sessions up
 description: >-
   r1, a bgp4rd, has three sessions: to r2, FRR, with TCP MD5 and GTSM;
-  to r3, a bgp4rd, with TCP-AO; and from s1, a bgp4r-sim. Each comes up,
-  r3 holds r2's route through r1, s1 announces one, and r3 holds that
-  one too. s1 withdraws it at the end.
+  to r3, a bgp4rd, with TCP-AO; and from s1, a bgp4r-sim. s1 dials r2
+  too, multihop through r1. Each comes up with graceful restart, r3
+  holds r2's route through r1, s1 announces one, and r3 holds that one
+  too. s1 withdraws it at the end.
 timeout: 180
 
 steps:
-  - expect: { bgp_session: { node: r1, peer: 10.0.12.2, state: established } }
+  - expect: { bgp_session: { node: r1, peer: 10.0.12.2, state: established, auth: md5, ttl_security: 1, gr: helper } }
     within: 90
-  - expect: { bgp_session: { node: r2, peer: 10.0.12.1, state: established } }
+  - expect: { bgp_session: { node: r2, peer: 10.0.12.1, state: established, auth: md5, ttl_security: 1, gr: helper } }
     within: 30
-  - expect: { bgp_session: { node: r1, peer: 10.0.13.2, state: established } }
+  - expect: { bgp_session: { node: r1, peer: 10.0.13.2, state: established, auth: tcp-ao, gr: helper } }
     within: 60
-  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: established } }
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: established, gr: helper } }
+    within: 60
+  - expect: { bgp_session: { node: r2, peer: 10.0.14.2, state: established, gr: helper } }
     within: 60
   - expect: { bgp_prefix: { node: r3, prefix: 10.255.0.2/32, as_path: '65001 65002' } }
     within: 30

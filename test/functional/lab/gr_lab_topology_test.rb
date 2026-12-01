@@ -120,8 +120,49 @@ class LabGrLabTopologyTest < Test::Unit::TestCase
     assert_nothing_raised { BGP::Sim::Injector.new(sim) }
   end
 
+  # s1's second session, to r2 multihop through r1, makes FRR an LLGR
+  # helper of its own. r2's two prefix lists keep it off r1's sessions:
+  # r2 takes only 10.5.0.0/24 from s1, and sends r1 only 10.255.0.2/32.
+  def test_s1_dials_r2_through_r1_and_r2_keeps_it_off_r1s_sessions
+    to_r2 = sim['neighbors'].find { |n| n['address'] == '10.0.12.2' }
+    assert_not_nil(to_r2, 's1 has a session to r2')
+    assert_equal([65_002, true], to_r2.values_at('as', 'connect'))
+    assert_equal(sim['neighbors'].first['capabilities'], to_r2['capabilities'], 'the same GR and LLGR as toward r1')
+    assert_include(nodes['s1']['exec'], 'ip route add 10.0.12.0/30 via 10.0.14.1')
+    conf = read('r2/frr.conf')
+    [%r{^ip route 10\.0\.14\.0/30 10\.0\.12\.1$},
+     /^ neighbor 10\.0\.14\.2 remote-as 65004$/,
+     /^ neighbor 10\.0\.14\.2 ebgp-multihop 2$/,
+     /^ neighbor 10\.0\.14\.2 update-source 10\.0\.12\.2$/,
+     %r{^ip prefix-list FROM-S1 seq 5 permit 10\.5\.0\.0/24$},
+     %r{^ip prefix-list TO-R1 seq 5 permit 10\.255\.0\.2/32$},
+     /^  neighbor 10\.0\.14\.2 prefix-list FROM-S1 in$/,
+     /^  neighbor 10\.0\.12\.1 prefix-list TO-R1 out$/].each { |re| assert_match(re, conf) }
+    assert_equal(2, conf.scan(/^ip prefix-list /).size, 'one entry in each list')
+    assert_match(/^staticd=yes$/, read('r2/daemons'), 'staticd holds the route back to s1')
+  end
+
+  def to_r2_caps(name)
+    caps = sim['neighbors'].find { |n| n['address'] == '10.0.12.2' }['capabilities']
+    caps.find { |c| c.is_a?(Hash) && c.key?(name) }[name]
+  end
+
+  # frr-long-lived sends 10.5.0.0/24 and its behaviour to r2 only, and
+  # stays away past the Restart Time and back before the LLST.
+  def test_the_frr_scenario_aims_at_r2
+    sent = YAML.safe_load(read('scenarios/frr-long-lived.yml'))['steps'].select { |s| s['bgp'] }
+    assert_equal(%w[announce behaviour withdraw], sent.map { |s| s['bgp'] })
+    assert_equal(['10.0.12.2'] * 2, sent.first(2).map { |s| s['peer'] })
+    assert_equal('llgr_long_restart', sent[1]['behaviour'])
+    assert_operator(to_r2_caps('graceful_restart')[1], :<, sent[1]['away'])
+    assert_operator(sent[1]['away'], :<, to_r2_caps('llgr')[3])
+  end
+
   def test_the_gate_checks_each_restart_and_exits_on_a_failure
     gate = read('gate.sh')
+    assert_match(/"peer":"10\.0\.12\.2","name":"llgr_long_restart","away":20/, gate)
+    assert_match(/include\?\("llgr-stale"\)/, gate)
+    assert_match(/frr_s1_up/, gate[/^all_up\(\).*?^\}/m])
     assert_match(/docker exec "\$R2" pkill -9 bgpd/, gate)
     assert_match(/check "r3: no update from r1 through FRR's restart" test "\$before" = "\$after"/, gate)
     assert_match(/'p\["stale"\] == "restart"'/, gate)

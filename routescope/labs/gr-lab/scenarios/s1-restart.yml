@@ -1,0 +1,48 @@
+# A scenario for routescope's Scenarios panel: s1 restarts inside its
+# Restart Time, and r1 helps (RFC 4724). bgp4r-sim's `gr_restart`
+# drops the session with no NOTIFICATION and dials again after `away`
+# seconds; r1 keeps s1's route stale for `restart` meanwhile, and takes
+# it fresh again at End-of-RIB.
+name: s1 restarts, r1 helps
+description: >-
+  s1 drops its session to r1 for 3 s, inside its Restart Time of 5 s.
+  r1 says the peer is restarting and keeps its one route stale, so r3
+  holds it throughout. s1 comes back, sends End-of-RIB, and the route
+  is fresh again.
+timeout: 180
+
+steps:
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: established, gr: helper } }
+    within: 90
+  - bgp: announce
+    node: s1
+    prefixes: [10.4.0.0/24]
+    next_hop: 10.0.14.2
+    peer: 10.0.14.1
+  - expect: { bgp_prefix: { node: r3, prefix: 10.4.0.0/24, as_path: '65001 65004' } }
+    within: 30
+
+  - mark: s1 away for 3 s
+  - bgp: behaviour
+    node: s1
+    peer: 10.0.14.1
+    behaviour: gr_restart
+    away: 3
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: idle, gr: restarting } }
+    within: 10
+  - expect: { bgp_stale: { node: r1, peer: 10.0.14.2, reason: restart, count: 1 } }
+    within: 5
+  - expect: { bgp_prefix: { node: r1, prefix: 10.4.0.0/24, stale: restart } }
+  - expect: { bgp_prefix: { node: r3, prefix: 10.4.0.0/24, stale: false } }
+
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: established, gr: helper } }
+    within: 60
+  - expect: { bgp_prefix: { node: r1, prefix: 10.4.0.0/24, stale: false } }
+    within: 60
+  - expect: { bgp_stale: { node: r1, peer: 10.0.14.2, count: 0 } }
+
+  - bgp: withdraw
+    node: s1
+    prefixes: [10.4.0.0/24]
+  - expect: { bgp_prefix: { node: r3, prefix: 10.4.0.0/24, present: false } }
+    within: 30

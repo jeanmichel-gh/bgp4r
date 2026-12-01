@@ -1,8 +1,9 @@
 # A scenario for routescope's Scenarios panel: FRR restarts and r1
 # helps (RFC 4724). The restart is a person's to make, from r2's shell:
 # routescope has no step that kills a daemon. gate.sh makes the same
-# restart and checks r1's stale mark and r3's update count, which no
-# condition reads yet.
+# restart and checks r1's stale mark and r3's update count. The stale
+# mark lasts about 7 s, inside the pause, so the scenario checks what
+# holds after it: r3 kept the route, and r1 helps r2 again.
 name: FRR restarts, r1 helps
 description: >-
   r2's bgpd is killed and watchfrr starts it again. r1 keeps r2's route
@@ -26,7 +27,9 @@ steps:
       - { node: r2, run: pkill -9 bgpd }
       - { node: r1, run: [bgp4r-cli show.peers, bgp4r-cli show.rib] }
   - expect: { bgp_prefix: { node: r3, prefix: 10.255.0.2/32 } }
-  - expect: { bgp_session: { node: r1, peer: 10.0.12.2, state: established } }
+  - expect: { bgp_session: { node: r1, peer: 10.0.12.2, state: established, gr: helper } }
+    within: 60
+  - expect: { bgp_prefix: { node: r1, prefix: 10.255.0.2/32, stale: false } }
     within: 60
   - expect: { bgp_prefix: { node: r3, prefix: 10.255.0.2/32, as_path: '65001 65002' } }
     within: 30

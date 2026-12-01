@@ -4,7 +4,8 @@
 # the session with no NOTIFICATION, stays away past its Restart Time,
 # and comes back before the end of its Long-Lived Stale Time.
 #
-# Its GR capability says a Restart Time of 5 s, and its LLGR one an LLST
+# It has two sessions, to r1 and, multihop through r1, to r2.
+# Each GR capability says a Restart Time of 5 s, and its LLGR one an LLST
 # of 120 s, each for IPv4 unicast with F set. bgp4r's docs/daemon.md,
 # "An llgr_ behaviour", has the rest.
 #
@@ -20,6 +21,20 @@ neighbors:
   - address: 10.0.14.1
     as: 65001
     description: r1
+    connect: true
+    hold_time: 30
+    capabilities:
+      - as4_byte
+      - route_refresh
+      - graceful_restart: [0, 5, [1, 1, 128]]
+      - llgr: [1, 1, 128, 120]
+
+  # A multihop session to r2, FRR, through r1, so FRR helps a speaker
+  # with LLGR as well as r1 does. r2 takes only 10.5.0.0/24 from it, and
+  # the scenarios announce that one with `peer: 10.0.12.2`.
+  - address: 10.0.12.2
+    as: 65002
+    description: r2
     connect: true
     hold_time: 30
     capabilities:

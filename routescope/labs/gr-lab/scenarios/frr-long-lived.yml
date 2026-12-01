@@ -1,0 +1,49 @@
+# A scenario for routescope's Scenarios panel: FRR as the LLGR helper
+# (RFC 9494). s1 announces 10.5.0.0/24 on its multihop session to r2
+# only, then stays away from r2 past its Restart Time with
+# `llgr_long_restart`. r2 keeps the route for restart, then long-lived
+# with LLGR_STALE, until s1 comes back.
+name: FRR keeps s1's route long-lived
+description: >-
+  s1 drops its session to r2, FRR, for 20 s, past its Restart Time of
+  5 s. r2 keeps 10.5.0.0/24 stale, then for long_lived with LLGR_STALE,
+  and says so on its peer row with the seconds left. s1 comes back and
+  the route is fresh again.
+timeout: 180
+
+steps:
+  - expect: { bgp_session: { node: r2, peer: 10.0.14.2, state: established, gr: helper } }
+    within: 90
+  - bgp: announce
+    node: s1
+    prefixes: [10.5.0.0/24]
+    next_hop: 10.0.14.2
+    peer: 10.0.12.2
+  - expect: { bgp_prefix: { node: r2, prefix: 10.5.0.0/24, as_path: '65004', llgr_stale: false } }
+    within: 30
+  - expect: { bgp_prefix: { node: r1, prefix: 10.5.0.0/24, present: false } }
+
+  - mark: s1 away from r2 for 20 s
+  - bgp: behaviour
+    node: s1
+    peer: 10.0.12.2
+    behaviour: llgr_long_restart
+    away: 20
+  - expect: { bgp_stale: { node: r2, peer: 10.0.14.2, reason: long_lived, count: 1 } }
+    within: 20
+  - expect: { bgp_prefix: { node: r2, prefix: 10.5.0.0/24, stale: long_lived, llgr_stale: true } }
+  # FRR's row for a peer that is away says active, or connect while it
+  # dials (measured: active).
+  - expect: { bgp_session: { node: r2, peer: 10.0.14.2, state: active, gr: long_lived } }
+    within: 10
+
+  - expect: { bgp_session: { node: r2, peer: 10.0.14.2, state: established, gr: helper } }
+    within: 60
+  - expect: { bgp_prefix: { node: r2, prefix: 10.5.0.0/24, stale: false, llgr_stale: false } }
+    within: 60
+
+  - bgp: withdraw
+    node: s1
+    prefixes: [10.5.0.0/24]
+  - expect: { bgp_prefix: { node: r2, prefix: 10.5.0.0/24, present: false } }
+    within: 30

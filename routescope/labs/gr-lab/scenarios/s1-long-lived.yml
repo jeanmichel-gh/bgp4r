@@ -1,0 +1,53 @@
+# A scenario for routescope's Scenarios panel: s1 stays away past its
+# Restart Time, and r1 keeps its route through the long-lived period
+# (RFC 9494). bgp4r-sim's `llgr_long_restart` drops the session and
+# dials again after `away` seconds, here 15, past the Restart Time of
+# 5 s and inside the LLST of 120 s.
+name: s1 away past its Restart Time, r1 keeps its route long-lived
+description: >-
+  s1 drops its session to r1 for 15 s. r1 keeps its route stale for
+  restart, then for long_lived with LLGR_STALE once the Restart Time is
+  over, and passes it on with that community to r3 and r2, which list
+  LLGR. Neither keeps it stale. s1 comes back and the community goes.
+timeout: 180
+
+steps:
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: established, gr: helper } }
+    within: 90
+  - bgp: announce
+    node: s1
+    prefixes: [10.4.0.0/24]
+    next_hop: 10.0.14.2
+    peer: 10.0.14.1
+  - expect: { bgp_prefix: { node: r3, prefix: 10.4.0.0/24, llgr_stale: false } }
+    within: 30
+  - expect: { bgp_prefix: { node: r2, prefix: 10.4.0.0/24, llgr_stale: false } }
+    within: 30
+
+  - mark: s1 away for 15 s
+  - bgp: behaviour
+    node: s1
+    peer: 10.0.14.1
+    behaviour: llgr_long_restart
+    away: 15
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: idle, gr: long_lived } }
+    within: 15
+  - expect: { bgp_prefix: { node: r1, prefix: 10.4.0.0/24, stale: long_lived, llgr_stale: true } }
+    within: 5
+  - expect: { bgp_prefix: { node: r3, prefix: 10.4.0.0/24, stale: false, llgr_stale: true, community: '65535:6' } }
+    within: 10
+  - expect: { bgp_prefix: { node: r2, prefix: 10.4.0.0/24, stale: false, llgr_stale: true } }
+    within: 10
+
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: established, gr: helper } }
+    within: 60
+  - expect: { bgp_prefix: { node: r1, prefix: 10.4.0.0/24, stale: false, llgr_stale: false } }
+    within: 60
+  - expect: { bgp_prefix: { node: r3, prefix: 10.4.0.0/24, llgr_stale: false } }
+    within: 30
+
+  - bgp: withdraw
+    node: s1
+    prefixes: [10.4.0.0/24]
+  - expect: { bgp_prefix: { node: r3, prefix: 10.4.0.0/24, present: false } }
+    within: 30
