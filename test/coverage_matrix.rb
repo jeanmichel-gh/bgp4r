@@ -191,6 +191,7 @@ module CoverageMatrix
     'bmp_bgp4rd'   => 'BMP from bgp4rd beside FRR, RFC 7854, two routers reporting one peer to a station, and not a BGP family',
     'llgr'         => 'long-lived graceful restart, RFC 9494, a helper\'s period after a peer restarts, which is per session and not a family\'s routes',
     'llgr_fault'   => 'long-lived graceful restart behaviours and OPEN cases, RFC 9494, which are per session',
+    'srv6_fault'   => 'the SRv6 Service TLV cases of RFC 9252 section 7, in the Prefix-SID attribute, sent on VPN-IPv4 routes and not a measure of that family\'s encoding',
     'gen'          => 'bgp/gen, a generator; docs/route-generation.md phase 6 reports those',
   }.freeze
 

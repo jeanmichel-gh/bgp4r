@@ -336,6 +336,77 @@ module BGP
         'send a Reset Query', '8210 5.9, 8.3'],
     ].freeze
 
+    # RFC 9252's SRv6 Service TLVs in the Prefix-SID attribute,
+    # docs/design/srv6-services.md pull request 2. Each entry is [name,
+    # description, expected, section, a block that returns the
+    # Prefix-SID attribute, the route's options]. `Fault.srv6_update`
+    # puts the attribute on a route: a VPN-IPv4 one (SAFI 128) by
+    # default, its label :label, 16 unless given, which is function 1
+    # transposed at the top of the field as FRR 10.7.1 writes it; or
+    # IPv6 unicast with :family => :ipv6_unicast.
+    #
+    # Expected is what section 7 asks of the receiver, and **four of the
+    # five are not RFC 7606 actions**: :treat_as_withdraw (a malformed
+    # Service TLV), :ineligible (the path "MUST be considered ineligible
+    # during the selection of the best path", or a SID that "MUST
+    # ignore"), :accept (not malformed: an unknown type, an unknown
+    # behaviour, a RESERVED field set), :first_used (a second L3 Service
+    # TLV, "all but the first instance MUST be ignored") and :no_srv6
+    # (only the deprecated TLV 4, section 8.1: no SRv6 service at all).
+    # So validation.rb reports the first and nothing for the rest, which
+    # test/unit/fault_test.rb holds both ways.
+    #
+    # **A list of its own**, as REFRESH and UNREACHABILITY are:
+    # lab/fault_matrix.rb sends CATALOG's unicast cases, and these need a
+    # VPN route. `Fault.srv6_names` lists them and bgp4r-sim's `fault`
+    # sends them.
+    SRV6 = [
+      # Section 7's malformed cases, one per level of the nesting.
+      [:srv6_tlv_empty,           'L3 Service TLV Length 0',                       :treat_as_withdraw, '9252 7',
+        -> { Fault.value(Prefix_sid.new, '050000') }],
+      [:srv6_tlv_overrun,         'L3 Service TLV Length past the attribute',      :treat_as_withdraw, '9252 7',
+        -> { Fault.value(Prefix_sid.new, Fault.srv6_l3.encode.unpack1('H*').sub(/\A050022/, '050040')) }],
+      [:srv6_sub_tlv_overrun,     'SID Information Length past its TLV',           :treat_as_withdraw, '9252 7',
+        -> { Fault.value(Prefix_sid.new, Fault.srv6_l3.encode.unpack1('H*').sub(/\A0500220001001e/, '050022000100ff')) }],
+      [:srv6_sid_info_short,      'SID Information Length 20',                     :treat_as_withdraw, '9252 7',
+        -> { Prefix_sid.new(Prefix_sid::Srv6_l3_service.new(
+               Prefix_sid::Tlv.new(1, Fault.srv6_info.value.byteslice(0, 20)))) }],
+      [:srv6_sub_sub_tlv_overrun, 'SID Structure Length past its Sub-TLV',         :treat_as_withdraw, '9252 7',
+        -> { Prefix_sid.new(Prefix_sid::Srv6_l3_service.new(
+               Prefix_sid::Tlv.new(1, Fault.srv6_info.value.byteslice(0, 21) + ['0100ff201010'].pack('H*')))) }],
+      # Section 7's ineligible SIDs: "not considered malformed because
+      # of failing any semantic validation", and still unusable.
+      [:srv6_transposition_too_long, 'Transposition Length 24, the label field is 20', :ineligible, '9252 7',
+        -> { Fault.srv6_psid(Fault.srv6_info('fc00:0:9::', 'End.DT4', [32, 16, 24, 0, 24, 48])) }],
+      [:srv6_transposition_past_sid, 'Transposition Offset 120 Length 16, past the 64-bit SID', :ineligible, '9252 3.2.1',
+        -> { Fault.srv6_psid(Fault.srv6_info('fc00:0:9::', 'End.DT4', [32, 16, 16, 0, 16, 120])) }],
+      [:srv6_transposition_global, 'Transposition Length 16 on IPv6 unicast, which has no label field', :ineligible, '9252 7',
+        -> { Fault.srv6_psid(Fault.srv6_info('fc00:0:9::', 'End.DT6', [32, 16, 16, 0, 16, 48])) },
+        { :family => :ipv6_unicast }],
+      [:srv6_argument_on_dt,      'End.DT46 with Argument Length 8',               :ineligible, '9252 3.2.1',
+        -> { Fault.srv6_psid(Fault.srv6_info('fc00:0:9:1::', 'End.DT46', [32, 16, 16, 8, 0, 0])) },
+        { :label => 3 }],
+      [:srv6_unknown_behavior_argument, 'behavior 0x7777 with Argument Length 8',  :ineligible, '9252 3.2.1',
+        -> { Fault.srv6_psid(Fault.srv6_info('fc00:0:9:1::', 0x7777, [32, 16, 16, 8, 0, 0])) },
+        { :label => 3 }],
+      # Not malformed and usable.
+      [:srv6_unknown_behavior,    'behavior 0x7777, no argument',                  :accept, '9252 3.1',
+        -> { Fault.srv6_psid(Fault.srv6_info('fc00:0:9:1::', 0x7777, [32, 16, 16, 0, 0, 0])) },
+        { :label => 3 }],
+      [:srv6_two_l3_tlvs,         'a second L3 Service TLV with another SID',      :first_used, '9252 7',
+        -> { Prefix_sid.new(Fault.srv6_l3,
+                            Prefix_sid::Srv6_l3_service.new(Fault.srv6_info('fc00:0:8::', 'End.DT4'))) }],
+      [:srv6_unknown_sub_tlv,     'Sub-TLV 200 before the SID Information',        :accept, '9252 7',
+        -> { Prefix_sid.new(Prefix_sid::Srv6_l3_service.new(Prefix_sid::Tlv.new(200, "\xff".b), Fault.srv6_info)) }],
+      [:srv6_reserved_set,        'every RESERVED and Flags octet 0xff',           :accept, '9252 2',
+        -> { Prefix_sid.new(Prefix_sid::Srv6_l3_service.new(
+               Fault.srv6_info('fc00:0:9::', 'End.DT4', [32, 16, 16, 0, 16, 48],
+                               :flags => 0xff, :reserved1 => 0xff, :reserved2 => 0xff),
+               :reserved => 0xff)) }],
+      [:srv6_deprecated_tlv4,     'the deprecated TLV 4 alone',                    :no_srv6, '9252 8.1',
+        -> { Prefix_sid.new(Prefix_sid::Tlv.new(Prefix_sid::SRV6_VPN_DEPRECATED, Fault.srv6_info.value)) }],
+    ].freeze
+
     # BMP, RFC 7854: what a router could send a station that the station
     # has to cope with. [name, what is sent, what is expected of the
     # station (:ignore it and keep the session, or :record what it
@@ -379,6 +450,65 @@ module BGP
         entry = REFRESH.find { |e| e[0] == name.to_sym }
         raise ArgumentError, "unknown refresh fault #{name.inspect}, see Fault::REFRESH" unless entry
         entry[4].call(afi, safi)
+      end
+
+      # SRV6 as Hashes: name, description, expected, rfc, build and the
+      # route's options.
+      def srv6_catalog
+        SRV6.collect { |name, desc, expected, section, build, opts|
+          { :name => name, :description => desc, :expected => expected,
+            :rfc => "RFC #{section}", :build => build, :route => opts || {} }
+        }
+      end
+
+      def srv6_names
+        SRV6.collect(&:first)
+      end
+
+      # The SID Information the SRV6 cases start from: what FRR 10.7.1
+      # sends for a VPN-IPv4 route, End.DT4, its function transposed 16
+      # at 48.
+      def srv6_info(sid = 'fc00:0:9::', behavior = 'End.DT4', structure = [32, 16, 16, 0, 16, 48], **kw)
+        Prefix_sid::Srv6_sid_information.new(sid, behavior, structure, **kw)
+      end
+
+      def srv6_l3(info = srv6_info)
+        Prefix_sid::Srv6_l3_service.new(info)
+      end
+
+      def srv6_psid(info = srv6_info)
+        Prefix_sid.new(srv6_l3(info))
+      end
+
+      # One SRV6 case as a whole UPDATE: the faulty Prefix-SID on a route
+      # in the family the case says. A VPN-IPv4 route carries rd, a Route
+      # Target rt and the case's label; next_hop is the session's own
+      # address, so an IPv6 session sends RFC 9252 section 5.1's IPv6
+      # next hop and an IPv4 one an IPv4 next hop, which is what a
+      # standalone FRR bgpd can be sent (docs/design/srv6-services.md).
+      # my_as and local_pref as `update` takes them.
+      #
+      #   Fault.srv6_update(:srv6_tlv_empty, :next_hop => '2001:db8::1')
+      def srv6_update(name, arg = {})
+        entry = SRV6.find { |e| e[0] == name.to_sym }
+        raise ArgumentError, "unknown SRv6 fault #{name.inspect}, see Fault::SRV6" unless entry
+        opts = entry[5] || {}
+        nh = arg.fetch(:next_hop) { raise ArgumentError, 'srv6_update needs :next_hop' }
+        mp = if opts[:family] == :ipv6_unicast
+               Mp_reach.new(:afi => 2, :safi => 1, :nexthop => [nh],
+                            :nlris => [arg[:prefix] || '2001:db8:9::/64'])
+             else
+               Mp_reach.new(:afi => 1, :safi => 128, :nexthop => [nh],
+                            :nlris => [{ :prefix => arg[:prefix] || '192.0.2.0/24',
+                                         :rd => arg[:rd] || [65000, 9],
+                                         :label => opts.fetch(:label, 16) }])
+             end
+        pa = Path_attribute.new(Origin.new(0), As_path.new(*Array(arg[:my_as])), mp, entry[4].call)
+        pa.append Local_pref.new(arg[:local_pref]) if arg[:local_pref]
+        unless opts[:family] == :ipv6_unicast
+          pa.append Extended_communities.new(Route_target.new(*(arg[:rt] || [65000, 100])))
+        end
+        Update.new(pa)
       end
 
       def behaviour_names

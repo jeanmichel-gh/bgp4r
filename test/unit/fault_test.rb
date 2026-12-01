@@ -287,6 +287,85 @@ class TestFault < Test::Unit::TestCase
     assert_equal [], pa.errors
   end
 
+  # ---- SRV6, docs/design/srv6-services.md pull request 2 ---------------
+
+  def srv6_read(name, arg = {})
+    u = Fault.srv6_update(name, { :next_hop => '192.0.2.9' }.merge(arg))
+    o = u.encode(Update::Info.new(true))
+    [o, Update.new(o.dup.is_packed, Update::Info.new(true, :lenient))]
+  end
+
+  # RFC 9252 section 7, both ways: a malformed Service TLV is
+  # treat-as-withdraw, and every other case, which section 7 says is not
+  # malformed, reports nothing on the Prefix-SID.
+  def test_the_srv6_catalog_agrees_with_validation
+    Fault.srv6_catalog.each do |c|
+      _, u = srv6_read(c[:name])
+      f = u.path_attribute.errors.select { |e| e.type == ATTR::PREFIX_SID }
+      if c[:expected] == :treat_as_withdraw
+        assert_equal([:treat_as_withdraw], f.collect(&:action), "#{c[:name]}: #{f.collect(&:reason)}")
+        assert_equal([5], f.collect(&:subcode), c[:name].to_s)
+        assert_match(/RFC 9252 section 7/, f[0].reason, c[:name].to_s)
+      else
+        assert_equal([], f.collect(&:reason), "#{c[:name]} is #{c[:expected]}, not malformed")
+      end
+      assert_equal([], (u.path_attribute.errors - f).collect(&:reason), "#{c[:name]}: the route around it is clean")
+    end
+  end
+
+  def test_the_srv6_catalog_says_what_section_7_expects
+    assert_equal(15, Fault::SRV6.size)
+    assert_equal(%i[accept first_used ineligible no_srv6 treat_as_withdraw],
+                 Fault.srv6_catalog.collect { |c| c[:expected] }.uniq.sort)
+    assert_equal(5, Fault.srv6_catalog.count { |c| c[:expected] == :treat_as_withdraw })
+    Fault.srv6_catalog.each { |c| assert_match(/\ARFC 9252 \d/, c[:rfc], c[:name].to_s) }
+  end
+
+  def test_the_srv6_names_are_their_own
+    names = Fault.srv6_names
+    assert_equal(names.size, names.uniq.size)
+    assert_equal([], names & (Fault.names + Fault.refresh_names + Fault.gr_names + Fault.llgr_names))
+    assert(names.all? { |n| n.to_s.start_with?('srv6_') })
+  end
+
+  # Each case replays: the octets read back as they were sent.
+  def test_every_srv6_case_replays
+    Fault.srv6_names.each do |n|
+      o, u = srv6_read(n)
+      assert_equal(o.unpack1('H*'), u.encode(Update::Info.new(true)).unpack1('H*'), n.to_s)
+    end
+  end
+
+  # A VPN-IPv4 route by default, with the case's label, RD and Route
+  # Target; IPv6 unicast for the global case, with no label field.
+  def test_the_srv6_route
+    _, u = srv6_read(:srv6_reserved_set, :prefix => '198.51.100.0/24', :local_pref => 100)
+    pa = u.path_attribute
+    mp = pa[ATTR::MP_REACH]
+    assert_equal([1, 128], [mp.afi, mp.safi])
+    assert_equal({ :label => 16, :rd => [65000, 9], :prefix => '198.51.100.0/24' }, mp.nlris.first.to_hash)
+    assert_match(/65000:100/, pa[ATTR::EXTENDED_COMMUNITY].to_s)
+    assert_equal(100, pa[ATTR::LOCAL_PREF].to_i)
+    _, g = srv6_read(:srv6_transposition_global)
+    mp = g.path_attribute[ATTR::MP_REACH]
+    assert_equal([2, 1], [mp.afi, mp.safi])
+    assert_nil(g.path_attribute[ATTR::EXTENDED_COMMUNITY])
+    _, d = srv6_read(:srv6_argument_on_dt)
+    assert_equal(3, d.path_attribute[ATTR::MP_REACH].nlris.first.to_hash[:label])
+  end
+
+  # The good case they start from is FRR 10.7.1's own Prefix-SID, but
+  # for the SID: fc00:0:9:: where FRR sent fc00:0:1::.
+  def test_the_srv6_start_is_frrs_shape
+    frr = 'c028250500220001001e00fc00000000010000000000000000000000001300010006201010001030'
+    assert_equal(frr.sub('fc000000000100', 'fc000000000900'), Fault.srv6_psid.to_shex)
+  end
+
+  def test_an_unknown_srv6_case_is_refused
+    assert_raise(ArgumentError) { Fault.srv6_update(:nope, :next_hop => '192.0.2.9') }
+    assert_raise(ArgumentError) { Fault.srv6_update(:srv6_tlv_empty) }
+  end
+
   # ---- REFRESH, docs/design/bgp-operations.md section 2 ----------------
 
   # Each case's octets, the length cases with the header's Length and

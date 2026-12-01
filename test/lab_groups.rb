@@ -106,6 +106,7 @@ module LabGroups
       link_state_gobgp_test
       mcast_vpn_gobgp_test
       rt_constrain_gobgp_test
+      srv6_fault_gobgp_test
     ],
 
     # Against GoBGP **4**, where every group above is GoBGP 3.23.0. Its
@@ -155,6 +156,7 @@ module LabGroups
       llgr_frr_test
       gr_fault_frr_test
       llgr_fault_frr_test
+      srv6_fault_frr_test
       rib_router_frr_test
       rpki_frr_test
       bmp_frr_test
