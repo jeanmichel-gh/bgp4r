@@ -70,7 +70,7 @@ module BGP
       # How a route to an SRv6 SID is encapsulated: H.Encaps, an SRH
       # holding the one SID (RFC 8986 section 5.1), FRR's default
       # (docs/design/srv6-services.md, question 5). `srv6: encap` choosing
-      # H.Encaps.Red comes with the srv6: block, pull request 4.
+      # H.Encaps.Red is `srv6: encap: encap.red`, pull request 4.
       SRV6_MODE = 'encap'
 
       # One VPN route this PE sends: section 4.3.2, its own address as
@@ -81,7 +81,11 @@ module BGP
       # numbers, first is nearest, and its ORIGIN; nil for a connected or
       # configured prefix, which is ours. soo is the CE neighbor's Site of
       # Origin, "65000:11", or nil (RFC 4364 section 7).
-      Export = Struct.new(:vrf, :rd, :prefix, :label, :route_targets, :as_path, :origin, :soo) do
+      #
+      # srv6 is the VRF's SRv6 SID for the route's family, as
+      # Daemon::Srv6#sid_for gives it, or nil: what a neighbor with `srv6`
+      # is sent (docs/design/srv6-services.md, pull request 4).
+      Export = Struct.new(:vrf, :rd, :prefix, :label, :route_targets, :as_path, :origin, :soo, :srv6) do
         def key ; [rd, prefix] ; end
       end
 
@@ -113,8 +117,12 @@ module BGP
 
       # ce_table: the CEs' routes, a VrfCeTable, or nil with no CE
       # neighbor (pull request 7).
+      # srv6: a Daemon::Srv6, the SIDs this PE gives out, or nil (pull
+      # request 4 of docs/design/srv6-services.md).
       def initialize(vpn_table:, vrfs:, transport:, local_as:, router_id:, labels: nil, fib: VrfFib.new, logger: nil,
-                     ce_table: nil)
+                     ce_table: nil, srv6: nil)
+        @srv6 = srv6
+        @srv6_mode = srv6 ? srv6.encap : SRV6_MODE
         @vpn_table = vpn_table
         @ce_table = ce_table
         @chosen = {}                                # vrf name => { prefix => Installed }
@@ -156,6 +164,9 @@ module BGP
 
       # Works out every VRF's routes and sends the kernel the difference.
       def sync!
+        # The SIDs first, outside this lock: an export names one only
+        # once the kernel holds it.
+        @srv6&.sync!
         winners = @vpn_table.winners
         @lock.synchronize do
           @syncs += 1
@@ -286,9 +297,9 @@ module BGP
                   'transport_labels' => h.labels, 'gateway' => h.gateway, 'dev' => h.dev,
                   'gateway_from' => h.gateway_from,
                   'candidates' => list.size, 'installed' => false, 'error' => nil }
-          row.merge!('sid' => s.sid, 'mode' => SRV6_MODE) if s
+          row.merge!('sid' => s.sid, 'mode' => @srv6_mode) if s
           if chosen && s
-            want[prefix] = Want.new(w, h, [], @fib.seg6_install_argv(v.name, prefix, s.sid, h, SRV6_MODE))
+            want[prefix] = Want.new(w, h, [], @fib.seg6_install_argv(v.name, prefix, s.sid, h, @srv6_mode))
             chosen_routes[prefix] = Installed.new(prefix, w.route, nil, VrfCeTable.soo_of(w.route))
           elsif chosen
             stack = Array(h.labels) + w.labels
@@ -340,9 +351,11 @@ module BGP
           end
         end
         prefixes = (connected(v) + v.prefixes).uniq
-        own = prefixes.collect { |p| Export.new(v.name, v.rd, p, label, v.export) }
+        sid = ->(p) { @srv6&.sid_for(v.name, p.include?(':') ? 2 : 1) }
+        own = prefixes.collect { |p| Export.new(v.name, v.rd, p, label, v.export, nil, nil, nil, sid.call(p)) }
         ces = installed_unlocked(v.name).select(&:ce).reject { |i| prefixes.include?(i.prefix) }.collect do |i|
-          Export.new(v.name, v.rd, i.prefix, label, v.export, VrfCeTable.as_numbers(i.route), i.route.origin, i.soo)
+          Export.new(v.name, v.rd, i.prefix, label, v.export, VrfCeTable.as_numbers(i.route), i.route.origin, i.soo,
+                     sid.call(i.prefix))
         end
         @exports[v.name] = own + ces
       end

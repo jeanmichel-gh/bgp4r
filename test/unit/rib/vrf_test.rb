@@ -35,7 +35,7 @@ class TestBgpRibVrf < Test::Unit::TestCase
   def test_a_vrf_as_configured
     v = list({ 'name' => 'A', 'table' => 100, 'rd' => '65000:1', 'import' => ['65000:100', '10.255.0.1:7'],
                'export' => ['65000:100'], 'prefixes' => ['192.168.1.1/24'] }).first
-    assert_equal(['A', 100, '65000:1', ['65000:100', '10.255.0.1:7'], ['65000:100'], ['192.168.1.0/24']], v.to_a)
+    assert_equal(['A', 100, '65000:1', ['65000:100', '10.255.0.1:7'], ['65000:100'], ['192.168.1.0/24'], 'dt46'], v.to_a)
   end
 
   # How a configuration read back from set lines gives a list of one.
@@ -61,10 +61,13 @@ class TestBgpRibVrf < Test::Unit::TestCase
   end
 
   def test_what_is_refused
-    assert_equal('vrf A: unknown key(s) imprt: use one of name, table, rd, import, export, prefixes',
+    assert_equal('vrf A: unknown key(s) imprt: use one of name, table, rd, import, export, prefixes, srv6',
                  refused({ 'name' => 'A', 'table' => 100, 'imprt' => ['65000:1'] }))
     assert_equal('vrf A: table is required, a number', refused({ 'name' => 'A' }))
     assert_equal('vrfs: entry 1 has no name', refused({ 'table' => 100 }))
+    assert_equal('vrf A: srv6 is dt46 or per_af, not dt4', refused({ 'name' => 'A', 'table' => 100, 'srv6' => 'dt4' }))
+    assert_equal('per_af', list({ 'name' => 'A', 'table' => 100, 'srv6' => 'per_af' }).first.srv6,
+                 'docs/design/srv6-services.md: End.DT4 and End.DT6, FRR\'s own default')
     assert_equal('vrf A: import: "x:y" is not ADMIN:NUMBER', refused({ 'name' => 'A', 'table' => 100, 'import' => ['x:y'] }))
     assert_equal('vrf A: rd: "65000" is not ADMIN:NUMBER', refused({ 'name' => 'A', 'table' => 100, 'rd' => '65000' }))
     assert_equal('vrfs: A named twice', refused({ 'name' => 'A', 'table' => 100 }, { 'name' => 'A', 'table' => 200 }))

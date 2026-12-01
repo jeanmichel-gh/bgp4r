@@ -73,6 +73,7 @@ require 'bgp/daemon/vrf_sync'
 require 'bgp/daemon/evpn_sync'
 require 'bgp/daemon/evpn_exporter'
 require 'bgp/daemon/vpn_exporter'
+require 'bgp/daemon/srv6'
 require 'bgp/daemon/vrf_ce_exporter'
 require 'bgp/daemon/vpn_reflector'
 require 'bgp/daemon/evpn_reflector'
@@ -312,7 +313,7 @@ module BGP
       KEYS = %w[address as capabilities connect description hold_time
                 open_timeout port record retry route_reflector_client
                 vrf as_override soo bfd ttl_security password tcp_ao end_of_rib
-                refresh_stale_time graceful_restart long_lived_graceful_restart].freeze
+                refresh_stale_time graceful_restart long_lived_graceful_restart srv6].freeze
 
       # Raises ArgumentError naming every key `config` carries that no
       # code reads, and the keys there are.
@@ -457,6 +458,11 @@ module BGP
       # table. as_override replaces the CE's AS in what it is sent by
       # ours; soo is its Site of Origin, "65000:11", or nil.
       def vrf ; @config['vrf']&.to_s ; end
+      # Sent VPN routes the SRv6 way (RFC 9252 section 3.2.1's per
+      # neighbor MUST): docs/design/srv6-services.md, pull request 4.
+      # Speaker#check_srv6_neighbors refuses any other value than true or
+      # false, and a neighbor that cannot carry one.
+      def srv6? ; @config['srv6'] == true ; end
       def as_override ; @config['as_override'] == true ; end
       def soo ; @config['soo']&.to_s ; end
 
@@ -986,6 +992,10 @@ module BGP
       # nil with no vrfs: block (bgp/rib/l3vpn.rb, pull request 2).
       attr_reader :l3vpn
 
+      # The SRv6 SIDs this PE gives out, or nil with no srv6: block
+      # (bgp/daemon/srv6.rb, docs/design/srv6-services.md pull request 4).
+      attr_reader :srv6
+
       # What this PE sends of its VRFs, or nil when no VRF exports
       # (bgp/daemon/vpn_exporter.rb, pull request 3).
       attr_reader :vpn_exporter
@@ -1090,7 +1100,7 @@ module BGP
           @vpn.llgr = least
           @evpn.llgr = least
         end
-        build_l3vpn(config['vrfs'], config['l3vpn'])
+        build_l3vpn(config['vrfs'], config['l3vpn'], config['srv6'], arg[:ip_runner])
         build_vpn_reflector
         build_evpn(config['macvrfs'], config['evpn'], arg[:vtep_client], (config['l3vpn'] || {})['labels'])
         if config['link_state']
@@ -1348,6 +1358,7 @@ module BGP
       # output and `bgp4rd` takes `--log FILE`.
       def start
         start_rib
+        @srv6&.start
         @vrf_sync&.start
         @vpn_reflector&.start
         @evpn_reflector&.start
@@ -1380,6 +1391,7 @@ module BGP
         @peers.each(&:stop)
         stop_rib
         @vrf_sync&.stop
+        @srv6&.stop
         @vpn_reflector&.stop
         @evpn_reflector&.stop
         @vtep_events&.stop
@@ -1886,7 +1898,11 @@ module BGP
         @evpn_sync&.poke
       end
 
-      def build_l3vpn(vrfs, l3vpn)
+      # srv6: the srv6: block, or nil. ip_runner: ->(argv) a
+      # Fib::IpRoute::Result, which every `ip` of the VRFs and the SIDs
+      # goes through, so a test runs them against a fake kernel or in a
+      # network namespace; nil runs `ip`.
+      def build_l3vpn(vrfs, l3vpn, srv6 = nil, ip_runner = nil)
         l3vpn ||= {}
         raise ArgumentError, 'l3vpn: is a mapping' unless l3vpn.is_a?(Hash)
         unknown = l3vpn.keys - L3VPN_KEYS
@@ -1894,7 +1910,11 @@ module BGP
           raise ArgumentError, "l3vpn: unknown key(s) #{unknown.join(', ')}: use one of #{L3VPN_KEYS.join(', ')}"
         end
         list = BGP::Rib::Vrf.list(vrfs)
-        transport = BGP::Rib::VpnTransport.from_config(l3vpn)
+        transport = BGP::Rib::VpnTransport.from_config(l3vpn, runner: ip_runner)
+        check_srv6_neighbors(srv6)
+        if srv6
+          @srv6 = Srv6.new(srv6, list, events: @events, logger: @logger, runner: ip_runner)
+        end
         ces = @peers.select(&:vrf)
         ces.each do |p|
           next if list.any? { |v| v.name == p.vrf }
@@ -1904,8 +1924,10 @@ module BGP
         @ce_table = BGP::Rib::VrfCeTable.new(local_as: @my_as, router_id: @router_id) unless ces.empty?
         @l3vpn = BGP::Rib::L3vpn.new(vpn_table: @vpn, vrfs: list, transport: transport, local_as: @my_as,
                                      router_id: @router_id, labels: l3vpn['labels'], logger: @logger,
-                                     ce_table: @ce_table)
+                                     ce_table: @ce_table, srv6: @srv6,
+                                     fib: BGP::Rib::VrfFib.new(runner: ip_runner))
         @vrf_sync = VrfSync.new(@l3vpn, logger: @logger)
+        @srv6&.on_change { @vrf_sync.poke }
         @vpn.on_change { @vrf_sync.poke }
         if @ce_table
           @ce_table.on_change { @vrf_sync.poke }
@@ -1917,6 +1939,29 @@ module BGP
         @vpn_exporter = VpnExporter.new(self, logger: @logger)
         @vrf_sync.after_sync { @vpn_exporter.refresh(@l3vpn.exports) }
         on_established { |p| @vpn_exporter.session_up(p) }
+      end
+
+      # docs/design/srv6-services.md, "Configuration of VRFs and
+      # neighbors": srv6 on a neighbor is true or false; true needs an
+      # srv6: block, and with VPN-IPv4 the Extended Next Hop capability
+      # for AFI 1 SAFI 128 with an IPv6 next hop (RFC 8950), since RFC
+      # 9252 section 5.1 puts an IPv6 next hop on a VPN-IPv4 route.
+      def check_srv6_neighbors(srv6)
+        @peers.each do |p|
+          v = p.config['srv6']
+          next if v.nil?
+          raise ArgumentError, "neighbor #{p.address}: srv6 is true or false, not #{v.inspect}" unless [true, false].include?(v)
+          next unless v
+          raise ArgumentError, "neighbor #{p.address}: srv6: true needs an srv6: block" unless srv6
+          caps = Array(p.config['capabilities'])
+          names = caps.collect { |c| (c.is_a?(Hash) ? c.keys.first : c).to_s }
+          next unless names.include?('mbgp_ipv4_mpls_vpn_unicast')
+          enh = caps.select { |c| c.is_a?(Hash) && c.keys.first.to_s == 'extended_nexthop' }
+                    .flat_map { |c| Array(c.values.first).flatten.each_slice(3).to_a }
+          next if enh.include?([1, 128, 2])
+          raise ArgumentError, "neighbor #{p.address}: srv6 with VPN-IPv4 needs {extended_nexthop: [1, 128, 2]} " \
+                               '(RFC 9252 section 5.1, RFC 8950)'
+        end
       end
 
       def state

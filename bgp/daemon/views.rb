@@ -94,6 +94,16 @@ module BGP
                           :peers       => rows.size,
                           :established => rows.count { |r| r[:state] == 'established' }) }.merge(evpn_status)
                                                                                    .merge(rpki_status)
+                                                                                   .merge(srv6_status)
+      end
+
+      # With an srv6: block only: the locator, its prefix and structure,
+      # where it came from (isisd or static), and why no SID is given out
+      # when one is not (bgp/daemon/srv6.rb, docs/design/srv6-services.md).
+      def srv6_status
+        s = @speaker.respond_to?(:srv6) && @speaker.srv6
+        return {} unless s
+        { :srv6 => s.status || { 'locator' => nil, 'error' => s.rows.first&.fetch('error', nil) } }
       end
 
       # With an rpki: key only: the caches, how many are synchronised, and
@@ -312,6 +322,14 @@ module BGP
       # kernel has its label route, which pops it into the VRF.
       def vpn_labels(params = {})
         rows_page(@speaker.vpn_label_rows, params)
+      end
+
+      # Each SRv6 SID this PE gives out, one row each: the SID, its
+      # function and behaviour, its VRF and table, the family it serves,
+      # and the kernel's state, `installed` or why not; `none` before the
+      # locator is known (bgp/daemon/srv6.rb).
+      def srv6_sids(params = {})
+        rows_page(@speaker.respond_to?(:srv6) && @speaker.srv6 ? @speaker.srv6.rows : [], params)
       end
 
       # The last lines this daemon logged, oldest first.

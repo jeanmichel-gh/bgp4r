@@ -192,7 +192,9 @@ module LabGroups
     # CAP_NET_ADMIN and runs again under sudo. About 30s.
     # srv6_vrf_netns_test is the same for VPN routes over SRv6: four
     # namespaces, routes bgp4r put in a VRF toward a SID, and pings
-    # across them, again under sudo. About 6s.
+    # across them, again under sudo. About 6s. srv6_pe_netns_test is two
+    # bgp4rd PEs in process with their kernels in namespaces, each
+    # giving out its SID and sending its routes with it. About 8s.
     'local' => %w[
       add_path_topology_test
       bfd_frr_lab_topology_test
@@ -209,6 +211,7 @@ module LabGroups
       rr_lab_topology_test
       speaker_router_test
       speaker_test
+      srv6_pe_netns_test
       srv6_vrf_netns_test
     ],
   }.freeze

@@ -417,7 +417,9 @@ class BGP_Daemon_Speaker_Test < Test::Unit::TestCase
                # nil: a VRF's CE refuses it, graceful_restart_test.rb.
                'long_lived_graceful_restart' => nil,
                # nil: with a password it is refused, tcp_auth_test.rb.
-               'tcp_ao' => nil }
+               'tcp_ao' => nil,
+               # false: true needs an srv6: block, srv6_test.rb.
+               'srv6' => false }
     assert_equal(BGP::Daemon::Peer::KEYS.sort, config.keys.sort, 'the case covers every key')
     assert_nothing_raised do
       speaker('neighbors' => [config], 'vrfs' => [{ 'name' => 'A', 'table' => 100, 'import' => ['65000:100'] }])

@@ -28,7 +28,8 @@ require 'fileutils'
 module BGP
   module TestHelpers
 
-    # isisd's control socket, as much of it as the BGP-LS Producer reads:
+    # isisd's control socket, as much of it as the BGP-LS Producer and
+    # Daemon::Srv6 read:
     # JSON lines on a Unix socket, `events.subscribe`, `show.topology`
     # and `spf` events. The framing is isis's lib/isis/daemon/api.rb: a
     # request is {"id","method","params"}, an answer {"id","result"} or
@@ -39,6 +40,11 @@ module BGP
     class FakeIsisd
       attr_reader :path, :requests
       attr_accessor :topology
+
+      # The answer to `show.srv6`, or nil for an isisd with none, which
+      # answers { enabled: false } as isisd does (isis
+      # lib/isis/daemon/views.rb). Daemon::Srv6 reads it.
+      attr_accessor :srv6
 
       def initialize(topology = {})
         @dir = Dir.mktmpdir
@@ -106,6 +112,8 @@ module BGP
               @clients << c
               @subscriptions = @subscriptions.to_i + 1
               write(c, 'id' => req['id'], 'result' => { 'seq' => @seq, 'replayed' => 0 })
+            when 'show.srv6'
+              write(c, 'id' => req['id'], 'result' => @srv6 || { 'enabled' => false })
             when 'show.topology'
               level = req.dig('params', 'level')
               t = @topology[level]
