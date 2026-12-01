@@ -45,6 +45,17 @@ bgp/logging.rb           the injected logger: `log(level, message)` and a
 bgp/iana.rb              IANA constants (AFI, SAFI, attribute codes)
 bgp/messages/            OPEN, UPDATE, KEEPALIVE, NOTIFICATION, ROUTE-REFRESH, CAPABILITY
 bgp/path_attributes/     one file per path attribute (origin, as_path, communities, mp_reach...)
+                         prefix_sid_srv6.rb: RFC 9252's SRv6 L3 and L2
+                         Service TLVs (5 and 6) in the Prefix-SID, with
+                         the SID Information sub-TLV and the SID
+                         Structure sub-sub-TLV. One framing at all three
+                         levels, so an unknown type at any level is a
+                         plain Prefix_sid::Tlv, kept in order, and every
+                         RESERVED and Flags octet is echoed (section 2's
+                         MUST). Section 7's malformed cases are
+                         treat-as-withdraw in validation.rb, where RFC
+                         8669's own TLVs keep attribute discard. Pull
+                         request 1 of docs/design/srv6-services.md
 bgp/nlris/               prefix encodings (inet, labeled, VPN, RD, mapped IPv4)
                          flow_spec_component.rb: the RFC 8955 section 4.2.2 and
                          RFC 8956 section 3 flow spec components, and flow_spec.rb
@@ -722,6 +733,15 @@ bgp/gen.rb bgp/gen/      `BGP::Gen`, UPDATEs and withdrawals in bulk from a
 bgp/daemon/community_keys.rb the three community keys of an announce
                          block. It moved out of speaker.rb so `bgp/gen`
                          can read them without loading a session loop
+bgp/srv6.rb              `BGP::Srv6`: the SRv6 Endpoint Behavior registry,
+                         generated from RFC 8986 section 10.2.2 and RFC
+                         9800 section 12.1, and RFC 9252's transposition,
+                         `transpose` and `compose`. **The bits go at the
+                         top of the label field**: FRR 10.7.1 sends
+                         function 1, 16 bits at offset 48, as Label Value
+                         16 and reads 16 back as function 1, measured on
+                         2026-12-01. A reader taking the Label Value as
+                         the function gets 16
 bgp/specimen.rb          `BGP::Specimen::CATALOG`, the valid counterpart
                          of `BGP::Fault`: one named, well formed object
                          per path attribute and per address family, so a
@@ -1966,7 +1986,7 @@ CI: `.github/workflows/test.yml` runs both suites on every push to master and ev
 
 `.github/workflows/capture.yml` is the one workflow that deploys a containerlab lab: it builds the `lab-node`, BIRD and GoBGP images, deploys `routescope/labs/bgp4r-lab`, `routescope/labs/rr-lab` and `routescope/labs/fwd-lab` in a job each, and runs each one's `capture.sh`, on demand and on a push that changes `routescope/labs/` or the Dockerfile. Its log is what routescope's BGP fixtures are cut from. **rr-lab's `capture.sh` also checks**: it prints one `CHECK ok` or `CHECK FAIL` line per RFC 4456 fact and fails the job when one fails, because the scenario language has no key for ORIGINATOR_ID or CLUSTER_LIST. **fwd-lab's does the same for forwarding**, because the scenario language has no ping step.
 
-Baseline on 2026-11-29: 4671 tests, 42053 assertions, all passing. The assertion count fell from 33865 with phase 2 of `bgp/gen` and nothing was weakened: `test/unit/gen_test.rb` asserts once per generated feed now, with every faulty message named in the failure, where it asserted once per message. Line coverage of `bgp/` from the unit suite: 96.4%, measured on 2026-11-06 and not since.
+Baseline on 2026-12-01: 4725 tests, 42699 assertions, all passing. The assertion count fell from 33865 with phase 2 of `bgp/gen` and nothing was weakened: `test/unit/gen_test.rb` asserts once per generated feed now, with every faulty message named in the failure, where it asserted once per message. Line coverage of `bgp/` from the unit suite: 96.4%, measured on 2026-11-06 and not since.
 
 **That coverage figure is 98.5% for the library and the rest is the two
 programs, not a gap anywhere else.** Measured the same run: with

@@ -551,6 +551,34 @@ module ToHashCatalog
                       BGP::Aggregator.new('10.0.0.1', 4200000001))
   end
 
+  # RFC 9252 section 3.2.1: six lengths, all of them set.
+  ENTRIES['BGP::Prefix_sid::Srv6_sid_structure'] = entry(:ok, nil, nil) do
+    BGP::Prefix_sid::Srv6_sid_structure.new(wire('201010081030'))
+  end
+
+  # RFC 9252 section 3.1, read off the wire with every field set: the
+  # two RESERVED octets and the Flags that section 2 asks to be passed
+  # on unchanged, an unnamed behaviour, an unknown Sub-Sub-TLV before
+  # the structure, and a cut header kept as a tail.
+  ENTRIES['BGP::Prefix_sid::Srv6_sid_information'] = entry(:ok, nil, nil) do
+    BGP::Prefix_sid::Srv6_sid_information.new(
+      wire('aa' + 'fc000000000100000000000000000000' + 'bb' + '7777' + 'cc' +
+           '090002beef' + '010006201010001030' + '01ff'))
+  end
+
+  # RFC 9252 section 2: a RESERVED octet set, an unknown Sub-TLV before
+  # the SID Information, and a tail.
+  ENTRIES['BGP::Prefix_sid::Srv6_l3_service'] = entry(:ok, nil, nil) do
+    BGP::Prefix_sid::Srv6_l3_service.new(
+      wire('dd' + 'c80001ff' + '01001e00fc000000000100000000000000000000001300010006201010001030' + '01'))
+  end
+
+  # Type 6, the same layout.
+  ENTRIES['BGP::Prefix_sid::Srv6_l2_service'] = entry(:ok, nil, nil) do
+    BGP::Prefix_sid::Srv6_l2_service.new(
+      wire('ee' + '01001e00fc000000000900000000000000000000001500010006201010001030'))
+  end
+
   ENTRIES['BGP::Prefix_sid'] = entry(:ok, nil, nil, PATH_ATTR) do
     v = '010007' + '0ac00000000064' + '030008' + 'c0de003e800003e8' + '0100'
     BGP::Prefix_sid.new(wire('c028' + format('%02x', v.length / 2) + v))
@@ -1833,6 +1861,11 @@ module ToHashCatalog
   # sensible instance belongs here; a class merely awkward to build does
   # not.
   NO_RECIPE = {
+    'BGP::Prefix_sid::Srv6_service' =>
+      'an abstract base: RFC 9252 section 2 gives the SRv6 L3 and L2 ' \
+      'Service TLVs one layout, and this holds it with no TYPE, KEY or ' \
+      'NAME, so building one raises NameError. Srv6_l3_service and ' \
+      'Srv6_l2_service are measured instead.',
     'BGP::Link_state::Tlv::Int_list_tlv' =>
       'an abstract base, as Opaque32 is: it holds the list of ' \
       'fixed-width unsigned integers that Table 8 row 1096 and Table ' \

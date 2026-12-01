@@ -941,8 +941,18 @@ module BGP
           end
           tlv, len = v.getbyte(i), v.byteslice(i + 1, 2).unpack1('n')
           if i + 3 + len > v.size
+            # RFC 9252 section 7 names this case for its two TLVs, "The
+            # TLV Length is inconsistent with the length of the BGP
+            # Prefix-SID attribute", and asks for treat-as-withdraw.
+            if srv6_service_tlv?(tlv)
+              return Finding.new(type, 5, TAW,
+                "SRv6 Service TLV type #{tlv} runs past the attribute (RFC 9252 section 7)")
+            end
             return Finding.new(type, 5, DISCARD,
               "TLV type #{tlv} runs past the attribute (RFC 8669 section 6)")
+          end
+          if srv6_service_tlv?(tlv) and (f = srv6_service_finding(type, tlv, v.byteslice(i + 3, len)))
+            return f
           end
           if tlv == 1 and len != 7
             return Finding.new(type, 5, DISCARD,
@@ -951,6 +961,73 @@ module BGP
           if tlv == 3 and (len < 8 or (len - 2) % 6 != 0)
             return Finding.new(type, 5, DISCARD,
               "Originator SRGB TLV length #{len}, must be 2 plus a non-zero multiple of 6 (RFC 8669 section 3.2)")
+          end
+          i += 3 + len
+        end
+        nil
+      end
+
+      # RFC 9252 section 8.1: the SRv6 L3 and L2 Service TLVs.
+      def srv6_service_tlv?(tlv)
+        tlv == 5 or tlv == 6
+      end
+
+      # RFC 9252 section 7, inside one SRv6 Service TLV whose own length
+      # fits the attribute. Two RFCs give two actions for a malformed
+      # Prefix-SID, and the later, narrower one wins for its TLVs: RFC
+      # 8669 section 6 makes the attribute discard, RFC 9252 section 7
+      # says "The treat-as-withdraw action [RFC7606] MUST be performed
+      # when at least one malformed SRv6 Service TLV is present". The
+      # cases are the section's list and no other: an unknown type at
+      # any level is not malformed, nor is "failing any semantic
+      # validation of its Value field", so a transposition that cannot
+      # be applied is the decision's business and not a finding here.
+      # A second Service TLV is checked too: section 7 ignores it for
+      # its SID, and its "at least one malformed SRv6 Service TLV is
+      # present" does not exempt it. Walks the octets, as the other
+      # TLV checks here do, so a TLV bgp4r cannot read is still judged.
+      def srv6_service_finding(type, tlv, v)
+        if v.size < 1
+          return Finding.new(type, 5, TAW,
+            "SRv6 Service TLV type #{tlv} length 0, less than 1 (RFC 9252 section 7)")
+        end
+        i = 1
+        while i < v.size
+          if v.size - i < 3
+            return Finding.new(type, 5, TAW,
+              "SRv6 Service TLV type #{tlv}: #{v.size - i} octets left, a Sub-TLV header needs 3 (RFC 9252 section 7)")
+          end
+          sub, len = v.getbyte(i), v.byteslice(i + 1, 2).unpack1('n')
+          if i + 3 + len > v.size
+            return Finding.new(type, 5, TAW,
+              "SRv6 Service Sub-TLV type #{sub} runs past its TLV (RFC 9252 section 7)")
+          end
+          if sub == 1
+            if len < 21
+              return Finding.new(type, 5, TAW,
+                "SRv6 SID Information Sub-TLV length #{len}, less than 21 (RFC 9252 section 7)")
+            end
+            f = srv6_sub_sub_tlv_finding(type, v.byteslice(i + 3 + 21, len - 21))
+            return f if f
+          end
+          i += 3 + len
+        end
+        nil
+      end
+
+      # RFC 9252 section 7: "The Sub-Sub-TLV Length is inconsistent with
+      # the length of the enclosing SRv6 service Sub-TLV."
+      def srv6_sub_sub_tlv_finding(type, v)
+        i = 0
+        while i < v.size
+          if v.size - i < 3
+            return Finding.new(type, 5, TAW,
+              "SRv6 SID Information: #{v.size - i} octets left, a Sub-Sub-TLV header needs 3 (RFC 9252 section 7)")
+          end
+          sub, len = v.getbyte(i), v.byteslice(i + 1, 2).unpack1('n')
+          if i + 3 + len > v.size
+            return Finding.new(type, 5, TAW,
+              "SRv6 Service Data Sub-Sub-TLV type #{sub} runs past its Sub-TLV (RFC 9252 section 7)")
           end
           i += 3 + len
         end
