@@ -1,7 +1,10 @@
 # BGP services over SRv6 in bgp4rd
 
-Status: draft, for the owner's approval. No code is written until it is
-approved. The questions at the end each carry a recommended answer.
+Status: approved by the owner, 2026-12-01 ("approve the SRv6 services
+spec, bgp4r #434"). The owner gave no separate answers, so each of the
+eight questions at the end takes its recommended answer, as the default
+taken at approval. The owner may change any of them before the pull
+request that builds it. No pull request of the build is started.
 
 This is P6's BGP half in routescope's `docs/protocol-coverage.md`: "IS-IS
 SRv6 locators and SIDs, BGP services over SRv6". The IS-IS half is isis
@@ -740,9 +743,10 @@ Then routescope's views spec and its pull requests.
 - MVPN over SRv6 (section 2: outside RFC 9252 too).
 - Leaking SRv6 routes between VRFs on one PE.
 
-## Questions for the owner
+## Questions for the owner, answered
 
-Each has the recommended answer first.
+Each has the recommended answer first. Approved on 2026-12-01 with no
+separate answers, so each takes the recommended one.
 
 1. **Who owns the locator?** *Recommended: isisd.* bgp4rd reads it by
    name from `show.srv6` and allocates functions from a range of its own
