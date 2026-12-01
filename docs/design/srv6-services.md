@@ -4,7 +4,8 @@ Status: approved by the owner, 2026-12-01 ("approve the SRv6 services
 spec, bgp4r #434"). The owner gave no separate answers, so each of the
 eight questions at the end takes its recommended answer, as the default
 taken at approval. The owner may change any of them before the pull
-request that builds it. No pull request of the build is started.
+request that builds it. Pull request 1, the codec, is built (#435);
+see "As built" under "Pull requests".
 
 This is P6's BGP half in routescope's `docs/protocol-coverage.md`: "IS-IS
 SRv6 locators and SIDs, BGP services over SRv6". The IS-IS half is isis
@@ -717,6 +718,34 @@ status line here.
    `split` and `compose`, the `to_hash` entries, FRR's capture as
    fixtures, the specimen. `validation.rb`'s section 7 findings. No
    daemon change.
+
+   **As built, #435.** Four differences from the design above:
+   - The classes are in a file of their own,
+     `bgp/path_attributes/prefix_sid_srv6.rb`, which `prefix_sid.rb`
+     requires. `BGP::Srv6` is `bgp/srv6.rb`, as designed.
+   - **No Unknown classes.** One framing serves all three levels, so a
+     type no class reads is a plain `Prefix_sid::Tlv` at each level,
+     kept in order and written back as it came. A SID Structure that is
+     not exactly 6 octets stays a plain `Tlv` too, so no octet rides in
+     a value with no field to show it.
+   - **`transpose(sid, offset, length, width: 20)` and `compose(sid,
+     offset, length, value, width: 20)`**, in place of `split` and
+     `compose` taking a structure and a 3-octet label field. They work on
+     the 20-bit Label Value, with the bits at its top: FRR 10.7.1 sends
+     function 1, 16 bits at offset 48, as Label Value 16, whose label
+     field is `000103` (measured).
+     `Srv6_sid_information#sid_with(label)` puts the SID back together.
+   - **No specimen.** `test/unit/specimen_test.rb` holds one specimen
+     per attribute, and attribute 40 has one already: RFC 8669's form.
+     Adding the SRv6 form means changing that rule, so it waits for a
+     reason to.
+
+   As designed: every RESERVED octet and the Flags octet kept and
+   echoed; `to_hash` entries for the four classes; FRR's two UPDATEs as
+   fixtures; section 7's malformed cases as treat-as-withdraw,
+   subcode 5, in `validation.rb`, with a TLV 5 or 6 that overruns the
+   attribute treat-as-withdraw and RFC 8669's own TLVs keeping
+   attribute discard.
 2. **`BGP::Fault::SRV6` and the matrix's FRR and GoBGP columns.** The
    catalog, bgp4r-sim's `/api/fault` serving it, and the native matrix.
    Before the daemon, so its column is the first thing the daemon's
