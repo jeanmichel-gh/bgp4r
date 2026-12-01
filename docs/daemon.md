@@ -1057,6 +1057,8 @@ srv6:
   encap: encap                     # or encap.red, for routes received
   transposition: true              # RFC 9252 section 4, the default
   next_hop: fc00:0:1::1            # the IPv6 next hop of section 5
+  global: { ipv4: true, ipv6: true }   # the global table, pull request 5
+  main_vrf: gmain                  # the VRF device on table 254
 vrfs:
   - name: A
     table: 100
@@ -1095,6 +1097,26 @@ Next Hop capability for AFI 1 SAFI 128 (RFC 8950), and bgp4rd stops at
 start without it. A VPN route received with an SRv6 L3 Service TLV goes
 over SRv6, `encap seg6`, to its SID (pull request 3). `srv6`, the
 neighbor's and the block, is read once, at start.
+
+**The global table over SRv6** (RFC 9252 sections 5.3 and 5.4, pull
+request 5). `global: { ipv4: true, ipv6: true }` and `main_vrf: gmain`,
+a VRF device the lab binds to table 254, give the global table one SID
+per family, End.DT4 and End.DT6, `vrftable 254` on `gmain` (measured:
+End.DT6 with the legacy `table 254` decapsulates and the reply is lost).
+A route bgp4rd originates goes to a neighbor with `srv6: true` with that
+SID, whole (no label field, so no transposition, section 7), and the
+`next_hop`; an IPv4 route then goes in MP_REACH_NLRI with its IPv6 next
+hop (RFC 8950), which needs `{extended_nexthop: [1, 1, 2]}`, refused at
+start without it. `next_hop` is also the IPv6 next hop of the export
+rules unless `export: next_hops` names one. A unicast route received
+with an SRv6 L3 Service TLV is installed by the `fib:` toward its SID,
+`ip route replace P encap seg6 mode encap segs SID via inet6 GW dev D
+table 254 proto bgp`. One section 7 refuses is `srv6_sid_invalid`; one
+whose SID has no route, or only a default route, is
+`srv6_sid_unreachable`, asked through the FIB's `ip` and asked again
+every 2 seconds, so the route comes back when the SID resolves. A route
+bgp4rd learned and passes on is sent as it came; only its own carry a
+SID.
 
 **A VPN route reflector** (RFC 4364 section 4.3.3, pull request 6). A
 speaker that reflects unicast, by a neighbor's `route_reflector_client:

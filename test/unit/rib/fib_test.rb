@@ -247,4 +247,39 @@ class TestBgpRibFib < Test::Unit::TestCase
                  @fib.plan(change('192.0.2.0/24', nil, route)).to_s)
   end
 
+
+  # --- SRv6, docs/design/srv6-services.md pull request 5 ---------------
+
+  def srv6_route(prefix, sid: 'fc00:0:2:e003::', structure: [32, 16, 16, 0, 0, 0])
+    psid = BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(
+      BGP::Prefix_sid::Srv6_sid_information.new(sid, 'End.DT4', BGP::Prefix_sid::Srv6_sid_structure.new(*structure))))
+    BGP::Rib::Route.new(prefix, BGP::Path_attribute.new(BGP::Origin.new(0), BGP::As_path.new(65002),
+                                                        BGP::Next_hop.new('10.0.0.2'), psid), PEER)
+  end
+
+  # RFC 9252 section 5.3: a global route with a usable SID goes to it.
+  def test_a_global_route_with_a_sid_is_planned_toward_it
+    op = @fib.plan(change('10.255.0.2/32', srv6_route('10.255.0.2/32')))
+    assert_equal([:install, '10.255.0.2/32', 'fc00:0:2:e003::'], [op.action, op.prefix, op.sid])
+    assert_equal('install 10.255.0.2/32 to SID fc00:0:2:e003::', op.to_s)
+    @fib.commit(op)
+    assert_equal('fc00:0:2:e003::', @fib.sid('10.255.0.2/32'))
+    assert_nil(@fib.plan(change('10.255.0.2/32', srv6_route('10.255.0.2/32'))), 'nothing to do')
+  end
+
+  # A new SID is a new route, and losing the TLV goes back to the next hop.
+  def test_a_changed_sid_or_none_is_planned_again
+    @fib.commit(@fib.plan(change('10.255.0.2/32', srv6_route('10.255.0.2/32'))))
+    assert_equal('fc00:0:2:e004::', @fib.plan(change('10.255.0.2/32', srv6_route('10.255.0.2/32', sid: 'fc00:0:2:e004::'))).sid)
+    op = @fib.plan(change('10.255.0.2/32', route('10.255.0.2/32')))
+    assert_equal([:install, nil], [op.action, op.sid])
+    @fib.commit(op)
+    assert_nil(@fib.sid('10.255.0.2/32'))
+  end
+
+  # Section 7: no label field, so a transposed SID is unusable; the route
+  # goes by its next hop, if the decision let it through at all.
+  def test_an_unusable_sid_is_not_installed_toward
+    assert_nil(@fib.plan(change('10.255.0.2/32', srv6_route('10.255.0.2/32', structure: [32, 16, 16, 0, 16, 48]))).sid)
+  end
 end

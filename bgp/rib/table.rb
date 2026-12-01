@@ -333,6 +333,11 @@ module BGP
       def validator ; @decision.validator ; end
       def validator=(v) ; sync { @decision.validator = v } ; end
 
+      # The decision's ineligible hook, a ->(route) answering a reason of
+      # Decision::INELIGIBLE or nil: an SRv6 SID that cannot be used or
+      # does not resolve (bgp/daemon/srv6.rb). It is the decision's.
+      def ineligible=(v) ; sync { @decision.ineligible = v } ; end
+
       # RFC 6811 section 4: decides prefixes again after a VRP change
       # moved the state of their routes. Returns the Loc-RIB changes.
       def revalidate(prefixes)

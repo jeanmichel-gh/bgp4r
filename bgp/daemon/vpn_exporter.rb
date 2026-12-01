@@ -172,16 +172,7 @@ module BGP
       # BGP::Srv6.transpose, FRR 10.7.1's placement); otherwise the label
       # is 3 and the SID whole, Offset and Length 0.
       def srv6_service(s)
-        block, node, function, argument = s['structure']
-        if @speaker.srv6.transposition
-          sid, label = BGP::Srv6.transpose(s['sid'], block + node, function)
-          tl, to = function, block + node
-        else
-          sid, label, tl, to = s['sid'], 3, 0, 0
-        end
-        info = BGP::Prefix_sid::Srv6_sid_information.new(sid, s['behavior'],
-          BGP::Prefix_sid::Srv6_sid_structure.new(block, node, function, argument, tl, to))
-        [BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(info)), label]
+        Srv6.prefix_sid(s, @speaker.srv6.transposition)
       end
 
       # The IPv6 next hop of an SRv6 route (RFC 9252 section 5: "one of

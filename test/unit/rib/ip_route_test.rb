@@ -266,4 +266,45 @@ class TestBgpRibIpRoute < Test::Unit::TestCase
     runner = ->(argv) { BGP::Rib::Fib::IpRoute::Result.new(argv, 2, 'Error') }
     assert_equal({}, BGP::Rib::Fib::IpRoute.new(:table => 254, :runner => runner).holders)
   end
+
+  # --- SRv6, docs/design/srv6-services.md pull request 5 ---------------
+  #
+  # `ip -j -6 route get fibmatch SID`, measured, iproute2 6.19.
+  def srv6_ip(answer, status = 0, **opts)
+    @calls = []
+    runner = lambda do |argv|
+      @calls << argv.join(' ')
+      out = argv.include?('fibmatch') ? answer : ''
+      BGP::Rib::Fib::IpRoute::Result.new(argv, argv.include?('fibmatch') ? status : 0, out)
+    end
+    BGP::Rib::Fib::IpRoute.new(:table => 254, :runner => runner, **opts)
+  end
+
+  LOCATOR = '[{"dst":"fc00:0:2::/48","gateway":"fc00:12::2","dev":"p1p2","flags":[]}]'
+
+  def srv6_op(prefix) ; BGP::Rib::Fib::Op.new(:install, prefix, 'fc00:12::2', 'fc00:0:2:e003::') ; end
+
+  def test_a_route_toward_a_sid_resolves_it_first
+    ip = srv6_ip(LOCATOR)
+    assert(ip.run(srv6_op('10.255.0.2/32')).ok?)
+    assert_equal(['ip -6 -j route get fibmatch fc00:0:2:e003::',
+                  'ip route replace 10.255.0.2/32 encap seg6 mode encap segs fc00:0:2:e003:: via inet6 fc00:12::2 dev p1p2 table 254 proto bgp'],
+                 @calls)
+    srv6_ip(LOCATOR, :srv6_mode => 'encap.red', :netns => 'pe1').run(srv6_op('2001:db8:ff::2/128'))
+    assert_equal('ip -6 -n pe1 route replace 2001:db8:ff::2/128 encap seg6 mode encap.red segs fc00:0:2:e003:: via fc00:12::2 dev p1p2 table 254 proto bgp',
+                 @calls.last)
+  end
+
+  # The spec's question 3: a default route does not resolve a SID, and
+  # nothing is installed.
+  def test_a_sid_with_no_route_or_only_a_default_is_not_installed
+    r = srv6_ip('[{"dst":"default","gateway":"fc00:12::2","dev":"p1p2"}]').run(srv6_op('10.255.0.2/32'))
+    assert(!r.ok?)
+    assert_equal('SID fc00:0:2:e003:: is reached only by the default route', r.output)
+    assert_equal(1, @calls.size, 'no install was run')
+    r = srv6_ip("RTNETLINK answers: Network is unreachable\n", 2).run(srv6_op('10.255.0.2/32'))
+    assert_match(/\Ano route to SID fc00:0:2:e003::/, r.output)
+    assert_match(/has no device/, srv6_ip('[{"dst":"fc00::/16"}]').run(srv6_op('10.255.0.2/32')).output)
+    assert_equal(['p1p2'], [srv6_ip('[{"dst":"fc00:12::/64","dev":"p1p2"}]').resolve_sid('x').last])
+  end
 end

@@ -1046,6 +1046,7 @@ module BGP
       # :runner, so a test drives BFD with a fake bfdd4r and a fake `ip`.
       def initialize(config, arg = {})
         @logger = arg[:logger]
+        @ip_runner = arg[:ip_runner]
         @config = config
         @my_as = config.fetch('as')
         @router_id = config.fetch('router_id')
@@ -1114,6 +1115,15 @@ module BGP
         @rib = BGP::Rib::Table.new(:local_as => @my_as, :router_id => @router_id,
                                    :logger => @logger, **decision_options) if rib?
         @rib.llgr = ->(route) { @llgr.stale?(route) } if @rib && @llgr
+        # RFC 9252 sections 5 and 7, for a global route with an SRv6 L3
+        # Service TLV: one the section 7 checks refuse, or whose SID does
+        # not resolve where it is installed, is out of best path selection
+        # (docs/design/srv6-services.md, pull request 5).
+        if @rib
+          @srv6_reach = Srv6::Reach.new(BGP::Rib::Fib::IpRoute.new(**fib_options, :runner => @ip_runner),
+                                        :logger => @logger) if @fib
+          @rib.ineligible = method(:srv6_ineligible)
+        end
         # Origin validation, RFC 6811, from RTR caches (bgp/daemon/rpki.rb).
         # Checked here, so a bad rpki: stops bgp4rd at start.
         if config['rpki']
@@ -1418,7 +1428,8 @@ module BGP
       # finds the table ready and gets the whole Loc-RIB.
       def start_rib
         return unless @rib
-        @router = @rib.advertise(**export_options) if advertise?
+        @router = @rib.advertise(**export_options, :decorate => (@srv6 ? method(:srv6_decorate) : nil)) if advertise?
+        @srv6_reach&.start(@rib)
         # A prefix the daemon sends the normal way is no longer one only
         # sent by hand.
         @router&.on_sent { |peer, prefixes| @hand.sent(peer.address, prefixes) }
@@ -1430,6 +1441,7 @@ module BGP
       # worker and pacer threads. Nothing else tidies a routing table up.
       def stop_rib
         return unless @rib
+        @srv6_reach&.stop
         @rib.uninstall if @fib_installer
         @rib.feed.stop
       rescue StandardError => e
@@ -1620,6 +1632,12 @@ module BGP
         # given a next hop that is not ours, which is how a route becomes a
         # black hole. An IPv4 session falls back to its own local address.
         opts[:next_hops] = e['next_hops'].to_h { |afi, address| [Integer(afi), address.to_s] } if e['next_hops']
+        # An IPv6 route needs an IPv6 next hop of ours, and srv6: next_hop
+        # is one: the global table's IPv6 routes go with it (RFC 9252
+        # section 5.4) unless export: next_hops names another.
+        if @srv6&.next_hop && !(opts[:next_hops] || {}).key?(2)
+          opts[:next_hops] = (opts[:next_hops] || {}).merge(2 => @srv6.next_hop)
+        end
         # RFC 4271 section 9.2.1.1. Off is the default and stays it: a
         # script driving a router through a sequence of UPDATEs wants each
         # one on the wire when it says so.
@@ -1664,7 +1682,7 @@ module BGP
       # different thing and still aborts, which is why fib_options is
       # outside the rescue.
       def install_fib
-        opts = fib_options
+        opts = fib_options.merge(:runner => @ip_runner, :srv6_mode => @srv6 ? @srv6.encap : 'encap')
         @fib_table = opts[:table].to_s
         begin
           @fib_installer = @rib.install(**opts)
@@ -1941,6 +1959,38 @@ module BGP
         on_established { |p| @vpn_exporter.session_up(p) }
       end
 
+      # Why a unicast route may not be used, for the decision's ineligible
+      # hook: nil for one with no SRv6 L3 Service TLV, which is every
+      # route before RFC 9252.
+      def srv6_ineligible(route)
+        s = BGP::Rib::Srv6Service.of(route.path_attribute, [])
+        return nil unless s
+        return :srv6_sid_invalid unless s.ok?
+        @srv6_reach && @srv6_reach.why_not(s.sid, route.prefix) ? :srv6_sid_unreachable : nil
+      end
+
+      # RFC 9252 sections 5.3 and 5.4, the Router's decorate hook: a route
+      # we originate goes to a neighbor with srv6 with the global table's
+      # SID for its family, whole (no label field, so no transposition,
+      # section 7), and an IPv6 next hop; an IPv4 one in MP_REACH_NLRI
+      # (RFC 8950), which UpdateBuilder does for an IPv6 next hop. With
+      # the SID not installed it is not sent to that neighbor. Any other
+      # route, or neighbor, is sent as Export answers.
+      def srv6_decorate(route, peer, result)
+        p = @peers.find { |x| x.address.to_s == peer.address.to_s }
+        return result unless p&.srv6? && route.local?
+        afi = route.ipv4? ? 1 : 2
+        return result unless @srv6.global?(afi)
+        sid = @srv6.global_sid(afi) or return BGP::Rib::Export::Result.new(nil, nil, :srv6_sid_not_installed)
+        nh = Srv6.ipv6_of(@srv6.next_hop, @local_address, p.local_ip) or
+          return BGP::Rib::Export::Result.new(nil, nil, :no_ipv6_next_hop)
+        psid, = Srv6.prefix_sid(sid, false)
+        pa = BGP::Path_attribute.new(result.path_attribute.encode(true), true)
+        pa.delete(BGP::Prefix_sid)
+        pa << psid
+        BGP::Rib::Export::Result.new(pa, nh, result.reason)
+      end
+
       # docs/design/srv6-services.md, "Configuration of VRFs and
       # neighbors": srv6 on a neighbor is true or false; true needs an
       # srv6: block, and with VPN-IPv4 the Extended Next Hop capability
@@ -1955,12 +2005,17 @@ module BGP
           raise ArgumentError, "neighbor #{p.address}: srv6: true needs an srv6: block" unless srv6
           caps = Array(p.config['capabilities'])
           names = caps.collect { |c| (c.is_a?(Hash) ? c.keys.first : c).to_s }
-          next unless names.include?('mbgp_ipv4_mpls_vpn_unicast')
           enh = caps.select { |c| c.is_a?(Hash) && c.keys.first.to_s == 'extended_nexthop' }
                     .flat_map { |c| Array(c.values.first).flatten.each_slice(3).to_a }
-          next if enh.include?([1, 128, 2])
-          raise ArgumentError, "neighbor #{p.address}: srv6 with VPN-IPv4 needs {extended_nexthop: [1, 128, 2]} " \
-                               '(RFC 9252 section 5.1, RFC 8950)'
+          if names.include?('mbgp_ipv4_mpls_vpn_unicast') && !enh.include?([1, 128, 2])
+            raise ArgumentError, "neighbor #{p.address}: srv6 with VPN-IPv4 needs {extended_nexthop: [1, 128, 2]} " \
+                                 '(RFC 9252 section 5.1, RFC 8950)'
+          end
+          # Section 5.3: a global IPv4 route goes with an IPv6 next hop too.
+          if srv6.is_a?(Hash) && (srv6['global'] || {})['ipv4'] && !enh.include?([1, 1, 2])
+            raise ArgumentError, "neighbor #{p.address}: srv6 with global ipv4 needs {extended_nexthop: [1, 1, 2]} " \
+                                 '(RFC 9252 section 5.3, RFC 8950)'
+          end
         end
       end
 
