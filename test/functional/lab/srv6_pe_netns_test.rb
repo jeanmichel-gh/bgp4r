@@ -81,12 +81,15 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
     ns!('pe1', 'ip', '-6', 'route', 'add', 'fc00:0:2::/48', 'via', 'fc00:12::2')
     ns!('pe2', 'ip', '-6', 'route', 'add', 'fc00:0:1::/48', 'via', 'fc00:12::1')
     %w[pe1 pe2].each do |pe|
-      ns!(pe, 'sysctl', '-qw', 'net.vrf.strict_mode=1')
       # Each VRF also has a label (l3vpn: labels), whose route the
       # exporter needs before it sends anything.
       sh('modprobe', 'mpls_router')
       omit('this kernel has no MPLS') unless ns(pe, 'sysctl', '-qw', 'net.mpls.platform_labels=100000')
       omit('this kernel has no VRF devices') unless ns(pe, 'ip', 'link', 'add', 'A', 'type', 'vrf', 'table', '100')
+      # After the device: net.vrf.strict_mode exists only once the vrf
+      # module is loaded, and making a VRF device loads it (the CI runner
+      # had it unloaded; see srv6_vrf_netns_test.rb).
+      ns!(pe, 'sysctl', '-qw', 'net.vrf.strict_mode=1')
       ns!(pe, 'ip', 'link', 'set', 'A', 'up')
     end
     ns!('pe1', 'ip', 'link', 'set', 'p1c', 'master', 'A')
