@@ -83,9 +83,13 @@ class TestBgpSrv6VrfNetns < Test::Unit::TestCase
     ns!('pe1', 'ip', '-6', 'route', 'add', LOCATOR2, 'via', 'fc00:12::2')
     ns!('pe2', 'ip', '-6', 'route', 'add', 'fc00:0:1::/48', 'via', 'fc00:12::1')
     %w[pe1 pe2].each do |pe|
-      ns!(pe, 'sysctl', '-qw', 'net.vrf.strict_mode=1')
+      # The VRF device first: net.vrf.strict_mode exists only once the vrf
+      # module is loaded, and making the device is what loads it. The CI
+      # runner had it unloaded and the sysctl failed; a machine running a
+      # VRF already passes either way.
       vrf_ok = ns(pe, 'ip', 'link', 'add', 'A', 'type', 'vrf', 'table', '100')
       omit('this kernel has no VRF devices') unless vrf_ok
+      ns!(pe, 'sysctl', '-qw', 'net.vrf.strict_mode=1')
       ns!(pe, 'ip', 'link', 'set', 'A', 'up')
     end
     ns!('pe1', 'ip', 'link', 'set', 'p1c', 'master', 'A')
