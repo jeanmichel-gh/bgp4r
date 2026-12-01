@@ -111,6 +111,43 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
 
   # With no runner a real process runs: \`false\` exits 1, so the next
   # hop is unreachable, and an \`ip\` that is not there says so.
+  # --- SRv6, docs/design/srv6-services.md pull request 3 ---------------
+  #
+  # `ip -j -6 route get fibmatch SID`, measured in two network
+  # namespaces on ospflab, iproute2 6.19, kernel 7.0, 2026-12-01.
+  SID_ROUTE = '[{"dst":"fc00:0:2::/48","gateway":"fc00:12::2","dev":"ab","metric":1024,"flags":[],"pref":"medium"}]'
+  SID_DEFAULT = '[{"dst":"default","gateway":"fc00:12::2","dev":"ab","metric":1024,"flags":[],"pref":"medium"}]'
+  SID_CONNECTED = '[{"dst":"fc00:12::/64","dev":"ab","protocol":"kernel","metric":256,"flags":[],"pref":"medium"}]'
+
+  def fibmatch(sid) ; "ip -j -6 route get fibmatch #{sid}" ; end
+
+  # RFC 9252 section 5: the SID resolves through the route to its locator.
+  def test_a_sid_resolves_through_the_route_to_its_locator
+    h = transport({ fibmatch('fc00:0:2:e000::') => [SID_ROUTE, 0] }).resolve_sid('fc00:0:2:e000::')
+    assert(h.ok?)
+    assert_equal(['srv6', [], 'fc00:12::2', 'ab'], h.to_a[0, 4])
+  end
+
+  def test_a_sid_on_a_connected_link_has_no_gateway
+    h = transport({ fibmatch('fc00:12::9') => [SID_CONNECTED, 0] }).resolve_sid('fc00:12::9')
+    assert_equal([nil, 'ab', nil], [h.gateway, h.dev, h.error])
+  end
+
+  # Question 3 of the spec: a default route does not resolve a SID.
+  def test_a_sid_reached_only_by_the_default_route_does_not_resolve
+    h = transport({ fibmatch('fc00:0:2:e000::') => [SID_DEFAULT, 0] }).resolve_sid('fc00:0:2:e000::')
+    assert_equal('SID fc00:0:2:e000:: is reached only by the default route', h.error)
+    assert_equal([nil, nil, 'srv6'], [h.gateway, h.dev, h.transport])
+  end
+
+  def test_a_sid_with_no_route_does_not_resolve
+    h = transport({ fibmatch('fc00:0:2:e000::') => [UNREACHABLE, 2] }).resolve_sid('fc00:0:2:e000::')
+    assert_equal('no route to SID fc00:0:2:e000::: RTNETLINK answers: Network is unreachable', h.error)
+    assert_equal('no route to SID fc00:0:2:e000::', transport({ fibmatch('fc00:0:2:e000::') => ['[]', 0] }).resolve_sid('fc00:0:2:e000::').error)
+    assert_match(/has no device/, transport({ fibmatch('x') => ['[{"dst":"fc00::/16"}]', 0] }).resolve_sid('x').error)
+    assert_match(/\Aip route get x: /, transport({ fibmatch('x') => ['not json', 0] }).resolve_sid('x').error)
+  end
+
   def test_with_no_runner_the_command_runs
     assert_equal('no route to 10.255.0.3: ', BGP::Rib::VpnTransport.new(bin: 'false').resolve('10.255.0.3').error)
     assert_match(/\Ano route to 10.255.0.3: No such file or directory/,

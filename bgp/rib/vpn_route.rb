@@ -22,6 +22,7 @@
 
 require 'bgp4r'
 require 'bgp/rib/route'
+require 'bgp/rib/srv6_service'
 
 module BGP
   module Rib
@@ -34,6 +35,14 @@ module BGP
       def path_id ; route.path_id ; end
       def peer ; route.peer ; end
       def key ; [rd, route.prefix, route.path_id] ; end
+
+      # The SRv6 service the route asks for, a Srv6Service, or nil when
+      # it carries no SRv6 L3 Service TLV (RFC 9252). Worked out once: a
+      # VpnRoute is not changed after it is made.
+      def srv6
+        return @srv6 if defined?(@srv6)
+        @srv6 = Srv6Service.of(route.path_attribute, labels)
+      end
 
       # The Route Targets the route carries (RFC 4360 section 4), as
       # text, "65000:100", in the order received.

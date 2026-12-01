@@ -67,7 +67,12 @@ module BGP
 
       # Why a route may not take part at all. :rpki_reject is an Invalid
       # route under `invalid: reject`.
-      INELIGIBLE = %i[next_hop_unreachable as_loop originator_id_loop cluster_list_loop rpki_reject].freeze
+      # :srv6_sid_invalid and :srv6_sid_unreachable are RFC 9252's, for a
+      # VPN route whose SRv6 SID cannot be used (section 7) or does not
+      # resolve (section 5); the VPN table and the VRFs say which, through
+      # ineligible.
+      INELIGIBLE = %i[srv6_sid_invalid srv6_sid_unreachable next_hop_unreachable as_loop originator_id_loop
+                      cluster_list_loop rpki_reject].freeze
 
       # best: the winning Route, or nil. reason: the step that left only
       # best, :only_route, or :no_usable_route. eliminated: every other
@@ -85,17 +90,26 @@ module BGP
       # least preferred (RFC 9494 section 4.3), or nil.
       attr_accessor :llgr
 
+      # A ->(route) answering a reason of INELIGIBLE the route may not be
+      # used for, or nil, asked before every other check; or nil. A
+      # table whose routes carry more than a Route holds, as a VPN route
+      # its SRv6 SID, says through it why one of them is out.
+      attr_accessor :ineligible
+
       # local_as, router_id: ours.
       # cluster_id: ours as a route reflector; defaults to router_id (RFC 4456 section 7).
-      # resolver: next_hop -> IGP cost (an Integer), or nil if unreachable.
+      # resolver: next_hop -> IGP cost (an Integer), or nil if unreachable;
+      #   or (next_hop, route) -> the same.
       #   The default says every next hop is reachable at cost 0.
       # always_compare_med: compare MED across neighboring ASes too.
       # missing_med_worst: a route without MED gets the highest MED, not 0.
       # validator: see validator.
       # llgr: see llgr.
+      # ineligible: see ineligible.
       def initialize(local_as:, router_id:, cluster_id: nil, resolver: nil,
                      default_local_pref: DEFAULT_LOCAL_PREF,
-                     always_compare_med: false, missing_med_worst: false, validator: nil, llgr: nil)
+                     always_compare_med: false, missing_med_worst: false, validator: nil, llgr: nil,
+                     ineligible: nil)
         @local_as = Integer(local_as)
         @router_id = IPAddr.new(router_id.to_s).to_s
         @cluster_id = cluster_id ? IPAddr.new(cluster_id.to_s).to_s : @router_id
@@ -105,10 +119,14 @@ module BGP
         @missing_med_worst = missing_med_worst
         @validator = validator
         @llgr = llgr
+        @ineligible = ineligible
       end
 
       # Why route may not be used, or nil if it may.
       def ineligible_reason(route)
+        if @ineligible && (why = @ineligible.call(route))
+          return why
+        end
         # RFC 4271 section 9.1.2: an unresolvable NEXT_HOP, or an AS loop.
         return :next_hop_unreachable if route.next_hop.nil? || igp_cost(route).nil?
         return :as_loop if route.as_path_include?(@local_as)
@@ -149,8 +167,10 @@ module BGP
         route.local_pref || @default_local_pref
       end
 
+      # A resolver taking two arguments is handed the route too, for a
+      # table whose routes do not all reach their next hop the same way.
       def igp_cost(route)
-        @resolver.call(route.next_hop)
+        @resolver.arity == 2 ? @resolver.call(route.next_hop, route) : @resolver.call(route.next_hop)
       end
 
       def med(route)

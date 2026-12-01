@@ -319,6 +319,14 @@ jobs:
         run: |
           sudo -E env "PATH=$PATH" LAB_REQUIRE_NETNS=1 \
             bundle exec ruby -I. test/functional/lab/fwd_lab_netns_test.rb
+      # And for VPN routes over SRv6 (RFC 9252): routes in a VRF toward
+      # a SID, with pings across them.
+      - name: SRv6 VRF routes in network namespaces
+        if: matrix.netns
+        shell: bash
+        run: |
+          sudo -E env "PATH=$PATH" LAB_REQUIRE_NETNS=1 \
+            bundle exec ruby -I. test/functional/lab/srv6_vrf_netns_test.rb
       - name: Show test failures as an annotation
         if: failure()
         shell: bash

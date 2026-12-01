@@ -137,7 +137,12 @@ module BGP
         return [] unless pa
         ops = []
         each_vpn(pa, BGP::Mp_unreach, families) { |h| ops << [:withdraw, rd_text(h[:rd]), h[:prefix], h[:path_id]] }
+        # RFC 7606 section 2, treat-as-withdraw: the routes are withdrawn
+        # as though the UPDATE had listed them in MP_UNREACH_NLRI. RFC 9252
+        # section 7 sends a malformed SRv6 Service TLV here.
+        taw = pa.action == :treat_as_withdraw
         each_vpn(pa, BGP::Mp_reach, families) do |h|
+          next ops << [:withdraw, rd_text(h[:rd]), h[:prefix], h[:path_id]] if taw
           labels = h.key?(:labels) ? Array(h[:labels]) : Array(h[:label])
           route = Route.new(h[:prefix], pa, peer, :path_id => h[:path_id])
           ops << [:announce, VpnRoute.new(rd_text(h[:rd]), labels, route)]

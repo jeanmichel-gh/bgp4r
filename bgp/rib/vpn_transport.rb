@@ -73,6 +73,10 @@ module BGP
         def ok? ; error.nil? ; end
       end
 
+      # Configured per next hop. A third, 'srv6', is per route: a route
+      # carrying a valid SRv6 L3 Service TLV goes over SRv6 whatever its
+      # next hop is configured for (docs/design/srv6-services.md,
+      # Receiving 4), so it is not one of these.
       TRANSPORTS = %w[mpls gre].freeze
 
       # How a Hop's error starts when an IPv6 route waits for its
@@ -160,6 +164,38 @@ module BGP
         Hop.new(hop.transport, hop.labels, ll, hop.dev, nil, from)
       rescue JSON::ParserError, ArgumentError => e
         Hop.new(hop.transport, nil, nil, nil, "the link-local of #{hop.gateway}: #{e.message}")
+      end
+
+      # The Hop toward an SRv6 SID (RFC 9252 section 5: "The ingress PE
+      # MUST perform resolvability check for the SRv6 Service SID before
+      # considering the received prefix for the BGP best path
+      # computation"). transport 'srv6', no labels, and the gateway and
+      # device of the kernel's route to the SID.
+      #
+      # `ip -j -6 route get fibmatch SID` answers the route that matched,
+      # its dst a prefix, where a plain `route get` answers the SID itself
+      # (measured, iproute2 6.19, kernel 7.0):
+      #
+      #   [{"dst":"fc00:0:2::/48","gateway":"fc00:12::2","dev":"ab",...}]
+      #
+      # A SID matched only by the default route, dst "default", does not
+      # resolve: a default route would make every SID resolvable, which
+      # is what the check is for (docs/design/srv6-services.md, question
+      # 3). No route at all is "Network is unreachable", exit 2.
+      def resolve_sid(sid)
+        require 'json'
+        r = execute([@bin, '-j', '-6', 'route', 'get', 'fibmatch', sid.to_s])
+        return Hop.new('srv6', nil, nil, nil, "no route to SID #{sid}: #{r.output.strip}") unless r.ok?
+        route = JSON.parse(r.output).first or return Hop.new('srv6', nil, nil, nil, "no route to SID #{sid}")
+        if route['dst'] == 'default'
+          return Hop.new('srv6', nil, nil, nil, "SID #{sid} is reached only by the default route")
+        end
+        unless route['dev']
+          return Hop.new('srv6', nil, nil, nil, "the route to SID #{sid}, #{route['dst']}, has no device")
+        end
+        Hop.new('srv6', [], route['gateway'], route['dev'], nil)
+      rescue JSON::ParserError => e
+        Hop.new('srv6', nil, nil, nil, "ip route get #{sid}: #{e.message}")
       end
 
       # json is required here and not at the top of the file, as

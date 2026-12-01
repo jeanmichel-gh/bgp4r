@@ -69,6 +69,22 @@ module BGP
         argv + ['dev', hop.dev, 'proto', PROTO]
       end
 
+      # The command installing prefix in vrf toward an SRv6 SID (RFC 8986
+      # section 5.1, H.Encaps, mode encap; 5.2, H.Encaps.Red, mode
+      # encap.red), out of hop, the Hop VpnTransport#resolve_sid gave.
+      # An IPv4 prefix names its IPv6 gateway `via inet6` (measured,
+      # iproute2 6.19):
+      #
+      #   ip route replace vrf A 192.168.2.0/24 encap seg6 mode encap segs SID via inet6 GW dev D proto bgp
+      #   ip route replace vrf A 2001:db8:2::/64 encap seg6 mode encap segs SID via GW dev D proto bgp
+      def seg6_install_argv(vrf, prefix, sid, hop, mode = 'encap')
+        argv = [@bin, 'route', 'replace', 'vrf', vrf, prefix, 'encap', 'seg6', 'mode', mode, 'segs', sid]
+        if hop.gateway
+          argv += prefix.include?(':') ? ['via', hop.gateway] : ['via', 'inet6', hop.gateway]
+        end
+        argv + ['dev', hop.dev, 'proto', PROTO]
+      end
+
       def remove_argv(vrf, prefix)
         [@bin, 'route', 'del', 'vrf', vrf, prefix, 'proto', PROTO]
       end
@@ -133,9 +149,15 @@ module BGP
 
       # [labels, gateway, dev] of a route this sends, from its argv, to
       # compare with kernel_signature of what the kernel holds.
+      #
+      # An SRv6 route's first item is "seg6 MODE SID", and its gateway
+      # follows `via inet6` for an IPv4 prefix.
       def self.signature(argv)
         at = ->(word) { (i = argv.index(word)) && argv[i + 1] }
-        [at.call('mpls'), at.call('via'), at.call('dev')]
+        via = at.call('via')
+        via = at.call('inet6') if via == 'inet6'
+        encap = argv.include?('seg6') ? "seg6 #{at.call('mode')} #{at.call('segs')}" : at.call('mpls')
+        [encap, via, at.call('dev')]
       end
 
       # True when the kernel's route, its kernel_signature, is the one argv
@@ -154,9 +176,19 @@ module BGP
       end
 
       # The same, of one route `ip -j route show` answered.
+      #
+      # An SRv6 route reads back as {"encap":{"encap_type":"seg6",
+      # "mode":"encap","segs":[SID]}}, and an IPv4 one's IPv6 gateway as
+      # "via":{"family":"inet6","host":GW} and not as "gateway" (measured,
+      # iproute2 6.19).
       def self.kernel_signature(route)
         encap = route['encap'] || {}
-        [encap['encap_type'] == 'mpls' ? encap['dst'].to_s : nil, route['gateway'], route['dev']]
+        e = case encap['encap_type']
+            when 'mpls' then encap['dst'].to_s
+            when 'seg6' then "seg6 #{encap['mode']} #{Array(encap['segs']).join(',')}"
+            end
+        gw = route['gateway'] || (route['via'].is_a?(Hash) ? route['via']['host'] : nil)
+        [e, gw, route['dev']]
       end
 
       # The VRF device: `ip -j -d link show dev NAME` answers its kind and

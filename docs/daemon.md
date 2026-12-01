@@ -1417,13 +1417,13 @@ below.
 | `show.fib` | what the daemon believes is in the kernel table, and what failed | built |
 | `show.link_state` | BGP-LS routes: sent as a Producer, and received per peer | built |
 | `show.unreachability` | Unreachability reports, SAFI 81 and EVPN route type 254: those this speaker makes, and those received per peer, with their reporters | built |
-| `show.vpn` | the VPN-IPv4 and VPN-IPv6 routes received (AFI 1 and 2 / SAFI 128), one row each: RD, prefix, peer, next hop, labels, Route Targets, Site of Origin (`soo`), `originator_id` and `cluster_list`, best; and those this PE sends, with peer null, reason `local` and their `vrf` | built |
+| `show.vpn` | the VPN-IPv4 and VPN-IPv6 routes received (AFI 1 and 2 / SAFI 128), one row each: RD, prefix, peer, next hop, labels, Route Targets, Site of Origin (`soo`), `originator_id` and `cluster_list`, best; and those this PE sends, with peer null, reason `local` and their `vrf`. A route with an SRv6 L3 Service TLV (RFC 9252) has `srv6`: `sid` (whole, put back together when transposed), `behavior`, `structure`, `transposed`, and `invalid` when section 7 makes it ineligible | built |
 | `show.vpn_labels` | each exporting VRF's label: label, VRF, the action, installed or why not | built |
 | `show.evpn` | the EVPN routes received, types 2 and 3 (AFI 25 / SAFI 70), one row per path: RD, type, key fields, originator, VNI, `label` (the field's high 20 bits, the label over MPLS), next hop, Route Targets, encapsulation, MAC Mobility, PMSI Tunnel, best; `route_type`, `rd` and `mac` narrow it. With MAC-VRFs, `imported` (their VNIs), `valid` and `invalid` (why not installed). docs/design/evpn.md, pull requests 1 and 2 | built |
 | `show.macvrfs` | the MAC-VRFs: VNI, RD, Route Targets, vtep4rd's state for the VNI, the flood VTEPs, the local and remote MAC counts, `encapsulation`; over MPLS also `labels` (ours) and `flood_labels` (each flood VTEP's BUM label). docs/design/evpn.md, pull request 2; docs/design/evpn-mpls.md, pull request 1 | built |
 | `show.macvrf` | one MAC-VRF's MACs, `vni` required: the remote ones from type 2 routes, with their VTEP and sequence (and over MPLS their `label`), and the local ones vtep4rd learned on its ports; a port MAC that a remote route won is remote from the sync that tells vtep4rd, not local beside it until the next | built |
 | `show.vrfs` | the VRFs: name, table, RD, Route Targets, the device's state, routes imported and installed | built |
-| `show.vrf` | each VRF's imported routes: what is pushed, where it goes, installed or why not; `vrf` picks one | built |
+| `show.vrf` | each VRF's imported routes: what is pushed, where it goes, installed or why not; `vrf` picks one. A route over SRv6 has `transport` `srv6`, its `sid` and `mode` (`encap`), and the gateway and device of the kernel's route to the SID | built |
 | `show.rpki` | the RTR caches of `rpki:`, one row each: address, port, preference, state, Session ID, serial, VRP counts, the three intervals (docs/rpki.md) | built |
 | `show.rpki_vrps` | the VRPs origin validation uses now | built |
 | `show.bmp` | the BMP stations of `bmp:`, one row each: where, up or connecting, sessions, messages sent, since when, the views monitored (docs/bmp.md) | built |
@@ -2078,7 +2078,7 @@ document first gave were wrong and are corrected in them, both found in
 * `show.status`'s peer row is mostly a **session** fact, and the split is
   written out above the `show.routes` example.
 
-`lost_at` is one of **eighteen** values the decision process already uses,
+`lost_at` is one of **twenty** values the decision process already uses,
 measured on 2026-11-01 rather than written from memory, and this said
 fourteen until the fifteenth was measured in #230. Twelve tie-break steps,
 in `Decision::STEPS` order:
@@ -2089,12 +2089,18 @@ ebgp_over_ibgp  igp_cost  router_id  cluster_list_length  peer_address
 path_id
 ```
 
-Five that drop a path before any comparison, `Decision::INELIGIBLE`:
+Seven that drop a path before any comparison, `Decision::INELIGIBLE`:
 
 ```
-next_hop_unreachable  as_loop  originator_id_loop  cluster_list_loop
-rpki_reject
+srv6_sid_invalid  srv6_sid_unreachable  next_hop_unreachable  as_loop
+originator_id_loop  cluster_list_loop  rpki_reject
 ```
+
+`srv6_sid_invalid` and `srv6_sid_unreachable` are RFC 9252's, for a VPN
+route carrying an SRv6 L3 Service TLV whose SID cannot be used (section
+7) or does not resolve (section 5). Only `show.vpn` and `show.vrf` file
+them, as a path's `reason` and a route's `error`: no unicast route asks
+for a SID (docs/design/srv6-services.md, "Receiving").
 
 `rpki_invalid` and `rpki_reject` are origin validation's, `rpki:` with
 `invalid: prefer_less` and `invalid: reject` (docs/rpki.md); without
@@ -2102,7 +2108,7 @@ them neither is filed. `llgr_stale` is long-lived graceful restart's,
 `long_lived_graceful_restart` (RFC 9494 section 4.4): a path carrying
 LLGR_STALE from a peer bgp4rd helps loses to any that does not.
 
-And `duplicate`, the eighteenth, which `Decision#best` files when only
+And `duplicate`, the twentieth, which `Decision#best` files when only
 identical routes are left after every step. **No Table can produce it**,
 because an imported route is keyed by its peer and its Path Identifier
 and a `Peer` is its address, so two candidates always differ at
@@ -2990,3 +2996,17 @@ Since pull request 3, VRFs send their own routes
 (`bgp/daemon/vpn_exporter.rb`). Since pull request 5 the table holds
 VPN-IPv6 too, AFI 2 / SAFI 128 (RFC 4659), read on a session only when
 that family was negotiated.
+
+**VPN routes over SRv6, received** (docs/design/srv6-services.md, pull
+request 3; RFC 9252). A route carrying an SRv6 L3 Service TLV goes over
+SRv6 whatever its next hop: the SID is read from the first L3 Service
+TLV's first SID Information sub-TLV, put back together from the label
+field when transposed (section 4), and the VRF route is `ip route
+replace vrf V P encap seg6 mode encap segs SID via GW dev D proto bgp`,
+GW and D the kernel's route to the SID (`ip -j -6 route get fibmatch
+SID`). A SID section 7 makes unusable is `srv6_sid_invalid`, filed by
+the VPN table; one with no route, or only a default route, is
+`srv6_sid_unreachable` (section 5), filed by the VRF. A malformed
+Service TLV withdraws the route it came with (RFC 7606 section 2), as
+any treat-as-withdraw finding on a VPN UPDATE now does. bgp4rd sends no
+SRv6 route yet: that is pull request 4.
