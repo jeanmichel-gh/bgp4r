@@ -96,8 +96,14 @@ module BGP
       # set after this was built.
       def log(level, message) ; @table.log(level, message) ; end
 
-      def initialize(table, feed, export: nil, next_hops: {}, mrai: nil)
+      # decorate: a ->(route, peer, result) answering the Export::Result to
+      # send, for what a peer gets beyond the export rules: an SRv6 SID on
+      # a route we originate (docs/design/srv6-services.md, pull request
+      # 5). It sees only a result Export did not refuse. nil sends what
+      # Export answers.
+      def initialize(table, feed, export: nil, next_hops: {}, mrai: nil, decorate: nil)
         @table = table
+        @decorate = decorate
         @feed = feed
         @export = export || Export.new(:local_as => table.local_as, :router_id => table.router_id)
         @next_hops = {}
@@ -496,7 +502,9 @@ module BGP
         if hop.nil? && (peer.ebgp? || route.local?)
           return Export::Result.new(nil, nil, :no_next_hop_for_family)
         end
-        @export.for(route, peer, :next_hop => hop)
+        result = @export.for(route, peer, :next_hop => hop)
+        return result unless @decorate && result.path_attribute
+        @decorate.call(route, peer, result)
       end
 
       # RFC 4271 section 5.1.3 wants our address on the session for an

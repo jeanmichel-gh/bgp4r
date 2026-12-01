@@ -21,6 +21,7 @@
 #++
 
 require 'bgp/rib/loc_rib'
+require 'bgp/rib/srv6_service'
 
 module BGP
   module Rib
@@ -52,16 +53,23 @@ module BGP
       # What to do about one prefix. :install covers both a prefix the FIB
       # does not have and one whose next hop changed, because the command
       # for either is the same and is idempotent.
-      Op = Struct.new(:action, :prefix, :next_hop) do
+      #
+      # sid, for a route carrying a usable SRv6 L3 Service TLV (RFC 9252
+      # sections 5.3 and 5.4): the packet goes to that SID, encapsulated,
+      # and not to the next hop. docs/design/srv6-services.md, pull
+      # request 5.
+      Op = Struct.new(:action, :prefix, :next_hop, :sid) do
         def install? ; action == :install ; end
         def remove? ; action == :remove ; end
         def to_s
-          install? ? "install #{prefix} via #{next_hop}" : "remove #{prefix}"
+          return "remove #{prefix}" unless install?
+          sid ? "install #{prefix} to SID #{sid}" : "install #{prefix} via #{next_hop}"
         end
       end
 
       def initialize
         @installed = {}
+        @sids = {}     # prefix => the SRv6 SID it was installed toward
         @skipped = {}
       end
 
@@ -106,8 +114,13 @@ module BGP
         # we stopped originating would go on reading :originated beside
         # the learned route that replaced it.
         @skipped.delete(prefix)
-        return nil if current?(prefix, next_hop)
-        Op.new(:install, prefix, next_hop.to_s)
+        # A global route over SRv6: its SID, when the L3 Service TLV is
+        # usable. No label field, so a transposed SID is not (section 7),
+        # and the decision has set such a route aside already.
+        s = Srv6Service.of(route.path_attribute, [])
+        sid = s && s.ok? ? s.sid : nil
+        return nil if current?(prefix, next_hop) && @sids[prefix] == sid
+        Op.new(:install, prefix, next_hop.to_s, sid)
       end
 
       # Records what an operation did, after it did it. Answers what
@@ -116,9 +129,11 @@ module BGP
       def commit(op)
         return nil if op.nil?
         if op.remove?
+          @sids.delete(op.prefix)
           @installed.delete(op.prefix)
         else
           was = @installed[op.prefix]
+          op.sid ? @sids[op.prefix] = op.sid : @sids.delete(op.prefix)
           @installed[op.prefix] = op.next_hop
           was.nil? ? :new : (was == op.next_hop ? :same : :changed)
         end
@@ -126,6 +141,9 @@ module BGP
 
       # The next hop installed for a prefix, or nil.
       def [](prefix) ; @installed[prefix] ; end
+
+      # The SRv6 SID prefix was installed toward, or nil.
+      def sid(prefix) ; @sids[prefix] ; end
 
       def current?(prefix, next_hop)
         @installed.key?(prefix) && @installed[prefix] == next_hop.to_s
@@ -142,7 +160,7 @@ module BGP
 
       # Forgets everything, for a FIB whose table was emptied underneath
       # it. It removes nothing by itself.
-      def flush ; @installed.clear ; self ; end
+      def flush ; @installed.clear ; @sids.clear ; self ; end
 
       # Why a prefix was not installed, keyed by prefix. A route that
       # silently never reached the forwarding table is the hardest kind of
@@ -154,6 +172,7 @@ module BGP
       # not ours any more, since the kernel holds the other one.
       def skip(prefix, reason)
         @installed.delete(prefix)
+        @sids.delete(prefix)
         note_skip(prefix, reason)
         self
       end

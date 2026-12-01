@@ -41,6 +41,8 @@ module BGP
     #     encap: encap                     # encap (H.Encaps) or encap.red
     #     transposition: true              # RFC 9252 section 4's RECOMMENDED form
     #     next_hop: fc00:0:1::1            # the IPv6 next hop SRv6 routes carry
+    #     global: { ipv4: true, ipv6: true }   # pull request 5: the global table
+    #     main_vrf: gmain                  # the VRF device on table 254
     #
     # **The locator is isisd's** (question 1): bgp4rd reads it by name from
     # isisd's `show.srv6`, at start and on each `srv6` event, and gives
@@ -66,11 +68,21 @@ module BGP
     #
     # Only an installed SID is sent: the exporter asks `sid_for`, which is
     # nil for a SID the kernel does not hold.
+    #
+    # **The global table, pull request 5** (RFC 9252 sections 5.3 and
+    # 5.4). `global` gives one SID per family, End.DT4 and End.DT6, both
+    # `vrftable 254` on `main_vrf`, a VRF device the lab binds to the main
+    # table. Measured on ospflab, kernel 7.0: End.DT4 needs that device,
+    # and End.DT6 with the legacy `table 254`, which the spec named, is
+    # taken and decapsulates but the reply is lost, where `vrftable 254`
+    # pings both ways. The kernel reads table 254 back as "main".
     class Srv6
 
       KIND = BGP::Events.register_kind(:srv6)
 
-      KEYS = %w[locator isisd functions encap transposition next_hop].freeze
+      KEYS = %w[locator isisd functions encap transposition next_hop global main_vrf].freeze
+      GLOBAL_KEYS = %w[ipv4 ipv6].freeze
+      MAIN_TABLE = 254
       LOCATOR_KEYS = %w[prefix structure].freeze
       STRUCTURE_KEYS = %w[block node function argument].freeze
       ENCAPS = %w[encap encap.red].freeze
@@ -81,9 +93,35 @@ module BGP
       # One SID bgp4rd gives out: its VRF (and table and device), the
       # family it serves (nil for both), its function and behaviour name,
       # and the address once the locator is known.
-      Sid = Struct.new(:vrf, :table, :afi, :function, :behavior, :sid)
+      # global is true for a global table SID, whose vrf is main_vrf.
+      Sid = Struct.new(:vrf, :table, :afi, :function, :behavior, :sid, :global)
 
       attr_reader :encap, :transposition, :next_hop, :functions, :locator
+
+      # The Prefix-SID and the label value for one SID, as sid_for gives
+      # it: { 'sid', 'behavior', 'structure' => [block, node, function,
+      # argument] }. Transposed, the function is taken out of the SID and
+      # carried at the top of the label (RFC 9252 section 4;
+      # BGP::Srv6.transpose, FRR 10.7.1's placement); otherwise the label
+      # is 3 and the SID whole, Offset and Length 0 (sections 5.1 to 5.4).
+      def self.prefix_sid(s, transposed)
+        block, node, function, argument = s['structure']
+        if transposed
+          sid, label = BGP::Srv6.transpose(s['sid'], block + node, function)
+          tl, to = function, block + node
+        else
+          sid, label, tl, to = s['sid'], 3, 0, 0
+        end
+        info = BGP::Prefix_sid::Srv6_sid_information.new(sid, s['behavior'],
+          BGP::Prefix_sid::Srv6_sid_structure.new(block, node, function, argument, tl, to))
+        [BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(info)), label]
+      end
+
+      # The IPv6 next hop of an SRv6 route (RFC 9252 section 5), of these
+      # candidates in order, or nil.
+      def self.ipv6_of(*candidates)
+        candidates.compact.collect(&:to_s).find { |a| IPAddr.new(a).ipv6? rescue false }
+      end
 
       # Checks the srv6: block, raising ArgumentError naming what is wrong.
       def self.check(c)
@@ -106,6 +144,16 @@ module BGP
           raise ArgumentError, "srv6: next_hop #{nh} is not an IPv6 address (RFC 9252 section 5)"
         end
         functions(c['functions'])
+        g = c.fetch('global', {})
+        raise ArgumentError, 'srv6: global is a mapping, { ipv4:, ipv6: }' unless g.is_a?(Hash)
+        unknown = g.keys - GLOBAL_KEYS
+        raise ArgumentError, "srv6: global: unknown key(s) #{unknown.join(', ')}: use ipv4 and ipv6" unless unknown.empty?
+        g.each do |k, v|
+          raise ArgumentError, "srv6: global: #{k} is true or false, not #{v.inspect}" unless [true, false].include?(v)
+        end
+        if g.values.any? && c['main_vrf'].to_s.empty?
+          raise ArgumentError, 'srv6: global needs main_vrf, the VRF device on table 254 (End.DT4 and End.DT6 vrftable 254)'
+        end
         c
       end
 
@@ -155,6 +203,8 @@ module BGP
         @connect = connect || -> { UNIXSocket.new(@isisd) }
         @retry_after = retry_after
         @lock = Mutex.new
+        @global = config.fetch('global', {})
+        @main_vrf = config['main_vrf']&.to_s
         @wanted = plan(vrfs)                  # [Sid] with no address yet
         @sids = []                            # [Sid] with their addresses
         @held = []                            # functions isisd holds
@@ -167,14 +217,20 @@ module BGP
       # The SIDs this would give out, before a locator: one per exporting
       # VRF, two with per_af, in configuration order.
       def plan(vrfs)
-        vrfs.select(&:exports?).flat_map do |v|
+        list = vrfs.select(&:exports?).flat_map do |v|
           if v.srv6 == 'per_af'
             [Sid.new(v.name, v.table, 1, nil, 'End.DT4'), Sid.new(v.name, v.table, 2, nil, 'End.DT6')]
           else
             [Sid.new(v.name, v.table, nil, nil, 'End.DT46')]
           end
         end
+        list << Sid.new(@main_vrf, MAIN_TABLE, 1, nil, 'End.DT4', nil, true) if @global['ipv4']
+        list << Sid.new(@main_vrf, MAIN_TABLE, 2, nil, 'End.DT6', nil, true) if @global['ipv6']
+        list
       end
+
+      # True when the global table of afi has a SID configured.
+      def global?(afi) ; !!@global[afi == 1 ? 'ipv4' : 'ipv6'] ; end
 
       # Calls block after the SIDs change: a locator read, a SID installed
       # or lost. VrfSync is poked, so the exporter sends the change.
@@ -221,7 +277,7 @@ module BGP
         @lock.synchronize do
           list = @sids.empty? ? @wanted : @sids
           list.collect do |s|
-            { 'sid' => s.sid, 'function' => s.function, 'behavior' => s.behavior, 'vrf' => s.vrf,
+            { 'sid' => s.sid, 'function' => s.function, 'behavior' => s.behavior, 'vrf' => s.global ? 'global' : s.vrf,
               'table' => s.table, 'family' => { 1 => 'ipv4', 2 => 'ipv6' }[s.afi],
               'state' => s.sid ? (@state[s.sid] || 'missing') : 'none', 'error' => s.sid ? nil : @error }
           end
@@ -233,12 +289,14 @@ module BGP
       # argument] }, or nil when there is none installed.
       def sid_for(vrf, afi)
         @lock.synchronize do
-          s = @sids.find { |x| x.vrf == vrf && (x.afi.nil? || x.afi == afi) }
-          next nil unless s && @state[s.sid] == 'installed'
-          st = @locator['structure']
-          { 'sid' => s.sid, 'behavior' => s.behavior,
-            'structure' => st.values_at('block', 'node', 'function', 'argument') }
+          s = @sids.find { |x| !x.global && x.vrf == vrf && (x.afi.nil? || x.afi == afi) }
+          answer(s)
         end
+      end
+
+      # The global table's SID for afi, as sid_for answers, or nil.
+      def global_sid(afi)
+        @lock.synchronize { answer(@sids.find { |x| x.global && x.afi == afi }) }
       end
 
       # Installs what is missing and reads back what the kernel has.
@@ -248,6 +306,15 @@ module BGP
       end
 
       private
+
+      # A SID as the exporters want it, or nil unless it is installed.
+      # Lock held.
+      def answer(s)
+        return nil unless s && @state[s.sid] == 'installed'
+        st = @locator['structure']
+        { 'sid' => s.sid, 'behavior' => s.behavior,
+          'structure' => st.values_at('block', 'node', 'function', 'argument') }
+      end
 
       # True when a SID's state changed. Lock held; the caller tells the
       # listeners once it is released.
@@ -281,6 +348,10 @@ module BGP
       # `ip -j -6 route show proto bgp` (iproute2 6.19, measured):
       # {"dst":"fc00::e000","encap":{"encap_type":"seg6local",
       # "action":"End.DT46","vrftable":"100"},"dev":"A",...}.
+      # The names `ip` gives the reserved tables, as rt_tables has them:
+      # vrftable 254 reads back as "main" (measured, iproute2 6.19).
+      TABLE_NAMES = { 'main' => '254', 'local' => '255', 'default' => '253' }.freeze
+
       def kernel_sids
         require 'json'
         r = run(['ip', '-j', '-6', 'route', 'show', 'proto', PROTO])
@@ -288,7 +359,8 @@ module BGP
         Array(JSON.parse(r.output)).each_with_object({}) do |route, h|
           e = route['encap'] || {}
           next unless e['encap_type'] == 'seg6local'
-          h[IPAddr.new(route['dst'].to_s.split('/').first).to_s] = [e['action'], e['vrftable'].to_s, route['dev']]
+          table = TABLE_NAMES.fetch(e['vrftable'].to_s, e['vrftable'].to_s)
+          h[IPAddr.new(route['dst'].to_s.split('/').first).to_s] = [e['action'], table, route['dev']]
         end
       rescue JSON::ParserError, IPAddr::Error
         {}
@@ -417,6 +489,69 @@ module BGP
         BGP::Rib::Fib::IpRoute::Result.new(argv, $?.exitstatus, output.to_s)
       rescue SystemCallError => e
         BGP::Rib::Fib::IpRoute::Result.new(argv, -1, e.message)
+      end
+      # Whether a global route's SRv6 SID resolves (RFC 9252 section 5),
+      # for the unicast decision's `ineligible` hook. Each SID is asked
+      # once, through the FIB's `ip` (Fib::IpRoute#resolve_sid), and
+      # asked again every `every` seconds while a route names it; one
+      # that changes sides has its prefixes decided again
+      # (Table#revalidate), so a route comes back when the core does.
+      class Reach
+        def initialize(ip_route, every: 2, logger: nil)
+          @ip, @every, @logger = ip_route, every, logger
+          @lock = Mutex.new
+          @ok = {}                                # sid => true or the reason
+          @prefixes = Hash.new { |h, k| h[k] = [] } # sid => prefixes that named it
+        end
+
+        # nil when sid resolves, else why not. prefix names the route.
+        def why_not(sid, prefix)
+          @lock.synchronize do
+            @prefixes[sid] |= [prefix]
+            @ok[sid] = check(sid) unless @ok.key?(sid)
+            @ok[sid] == true ? nil : @ok[sid]
+          end
+        end
+
+        def start(table)
+          @table = table
+          @thread = Thread.new do
+            loop do
+              sleep @every
+              poll
+            end
+          end
+          @thread.name = 'srv6 reach' if @thread.respond_to?(:name=)
+          self
+        end
+
+        def stop
+          @thread&.kill
+          self
+        end
+
+        # One pass over the SIDs asked so far: the prefixes of each that
+        # changed sides are decided again. Public for the tests.
+        def poll
+          moved = @lock.synchronize do
+            @ok.keys.flat_map do |sid|
+              now = check(sid)
+              next [] if (now == true) == (@ok[sid] == true)
+              @ok[sid] = now
+              @logger&.call(:info, "srv6: SID #{sid} #{now == true ? 'resolves' : "does not resolve: #{now}"}")
+              @prefixes[sid]
+            end
+          end
+          @table&.revalidate(moved.uniq) unless moved.empty?
+          moved
+        end
+
+        private
+
+        def check(sid)
+          r = @ip.resolve_sid(sid)
+          r.is_a?(String) ? r : true
+        end
       end
     end
 

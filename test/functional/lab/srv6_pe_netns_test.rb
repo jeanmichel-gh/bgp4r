@@ -82,6 +82,11 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
     ns!('pe2', 'ip', '-6', 'addr', 'add', 'fc00:12::2/64', 'dev', 'p2p1', 'nodad')
     ns!('pe1', 'ip', '-6', 'route', 'add', 'fc00:0:2::/48', 'via', 'fc00:12::2')
     ns!('pe2', 'ip', '-6', 'route', 'add', 'fc00:0:1::/48', 'via', 'fc00:12::1')
+    # Each PE's loopbacks, which the global table case announces.
+    %w[pe1 pe2].each_with_index do |pe, i|
+      ns!(pe, 'ip', 'addr', 'add', "10.255.0.#{i + 1}/32", 'dev', 'lo')
+      ns!(pe, 'ip', '-6', 'addr', 'add', "2001:db8:ff::#{i + 1}/128", 'dev', 'lo', 'nodad')
+    end
     %w[pe1 pe2].each do |pe|
       # Reverse path filtering off on a PE, before its devices exist:
       # with rp_filter 2, the runner's default, End.DT4 and End.DT46 drop
@@ -97,6 +102,10 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
       # had it unloaded; see srv6_vrf_netns_test.rb).
       ns!(pe, 'sysctl', '-qw', 'net.vrf.strict_mode=1')
       ns!(pe, 'ip', 'link', 'set', 'A', 'up')
+      # Pull request 5: the VRF device on the main table, which the global
+      # table's End.DT4 and End.DT6 vrftable 254 go on.
+      ns!(pe, 'ip', 'link', 'add', 'gmain', 'type', 'vrf', 'table', '254')
+      ns!(pe, 'ip', 'link', 'set', 'gmain', 'up')
     end
     ns!('pe1', 'ip', 'link', 'set', 'p1c', 'master', 'A')
     ns!('pe2', 'ip', 'link', 'set', 'p2c', 'master', 'A')
@@ -153,11 +162,15 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
 
   CAPS = ['as4_byte', 'mbgp_ipv4_mpls_vpn_unicast', 'mbgp_ipv6_mpls_vpn_unicast',
           { 'extended_nexthop' => [1, 128, 2] }].freeze
+  # The global table, pull request 5: IPv4 and IPv6 unicast, and an IPv6
+  # next hop for IPv4 unicast (RFC 8950, RFC 9252 section 5.3).
+  GLOBAL_CAPS = (CAPS + ['mbgp_ipv4_unicast', 'mbgp_ipv6_unicast', { 'extended_nexthop' => [1, 1, 2] }]).freeze
 
   # One PE: n is 1 or 2. pe1 dials pe2.
-  def pe(n, srv6: {})
+  def pe(n, srv6: {}, global: false)
     me, other = "127.0.0.#{n}", "127.0.0.#{3 - n}"
-    neighbor = { 'address' => other, 'as' => 65_000, 'capabilities' => CAPS, 'srv6' => true, 'retry' => 1 }
+    neighbor = { 'address' => other, 'as' => 65_000, 'capabilities' => global ? GLOBAL_CAPS : CAPS, 'srv6' => true,
+                 'retry' => 1 }
     neighbor.merge!('connect' => true, 'port' => PORT) if n == 1
     config = { 'as' => 65_000, 'router_id' => "10.255.0.#{n}", 'state_file' => File.join(@dir, "pe#{n}.json"),
                'neighbors' => [neighbor],
@@ -167,6 +180,11 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
                'srv6' => { 'locator' => { 'prefix' => "fc00:0:#{n}::/48", 'structure' => STRUCTURE },
                            'next_hop' => "fc00:12::#{n}" }.merge(srv6) }
     config.merge!('listen_address' => me, 'port' => PORT) if n == 2
+    if global
+      config['srv6'].merge!('global' => { 'ipv4' => true, 'ipv6' => true }, 'main_vrf' => 'gmain')
+      config.merge!('originate' => [{ 'prefixes' => ["10.255.0.#{n}/32", "2001:db8:ff::#{n}/128"] }],
+                    'export' => {}, 'fib' => { 'table' => 254 })
+    end
     BGP::Daemon::Speaker.new(config, :ip_runner => runner("pe#{n}"), :logger => ->(l, m) { @log[n] << "#{l} #{m}" })
   end
 
@@ -178,9 +196,21 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
   def wait_for(what, timeout = 15)
     deadline = Time.now + timeout
     until yield
-      flunk("timed out waiting for #{what}\npe1: #{@log[1].last(8).join("\n")}\npe2: #{@log[2].last(8).join("\n")}") if Time.now > deadline
+      flunk("timed out waiting for #{what}\n#{state(@pe1)}\n#{state(@pe2)}") if Time.now > deadline
       sleep 0.1
     end
+  end
+
+  # What a PE holds, for a failure message: the Loc-RIB, what its Router
+  # and its FIB did not do and why, and its last log lines.
+  def state(speaker)
+    return '' unless speaker
+    rib = speaker.rib
+    "#{speaker.router_id}:\n loc_rib #{rib&.loc_rib&.prefixes.inspect}\n" \
+      " router skipped #{speaker.router&.skipped.inspect}\n" \
+      " fib skipped #{rib&.fib&.skipped.inspect} failed #{rib&.fib_installer&.failed&.transform_values(&:to_s).inspect}\n" \
+      " srv6 #{speaker.srv6&.rows.inspect}\n" \
+      " log: #{@log[speaker.router_id[-1].to_i].grep_v(/^debug/).last(6).join("\n  ")}"
   end
 
   def installed(speaker)
@@ -232,5 +262,35 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
     @pe2.l3vpn.sync!
     assert_equal('installed', @pe2.srv6.rows.first['state'])
     assert(ping('192.168.2.2'))
+  end
+
+  # Pull request 5, the global table (RFC 9252 sections 5.3 and 5.4):
+  # each PE announces its loopbacks with its End.DT4 or End.DT6 SID, IPv4
+  # with an IPv6 next hop (RFC 8950), and installs the other's in the
+  # main table toward that SID. Then the loopbacks ping each other.
+  def test_the_global_table_over_srv6
+    @pe2 = pe(2, global: true).start
+    @pe1 = pe(1, global: true).start
+    fib = ->(node) { JSON.parse(read(node, 'ip', '-j', 'route', 'show', 'table', '254', 'proto', 'bgp')) }
+    fib6 = ->(node) { JSON.parse(read(node, 'ip', '-j', '-6', 'route', 'show', 'table', '254', 'proto', 'bgp')) }
+    wait_for('the loopbacks in both main tables') do
+      [fib.call('pe1'), fib.call('pe2'), fib6.call('pe1'), fib6.call('pe2')].all? do |rows|
+        rows.any? { |r| (r['encap'] || {})['encap_type'] == 'seg6' }
+      end
+    end
+    r4 = fib.call('pe1').find { |r| r['dst'] == '10.255.0.2' }
+    assert_equal({ 'encap_type' => 'seg6', 'mode' => 'encap', 'segs' => ['fc00:0:2:e001::'] }, r4['encap'],
+                 'End.DT4, the function after VRF A\'s')
+    r6 = fib6.call('pe1').find { |r| r['dst'] == '2001:db8:ff::2' }
+    assert_equal(['fc00:0:2:e002::'], r6['encap']['segs'], 'End.DT6')
+    assert_equal([['fc00:0:1:e001::', 'End.DT4', 'global', 'installed'], ['fc00:0:1:e002::', 'End.DT6', 'global', 'installed']],
+                 @pe1.srv6.rows.select { |x| x['vrf'] == 'global' }.collect { |x| x.values_at('sid', 'behavior', 'vrf', 'state') })
+    assert(ns('pe1', 'ping', '-c', '2', '-W', '1', '-i', '0.2', '-I', '10.255.0.1', '10.255.0.2'), 'IPv4 loopbacks')
+    assert(ns('pe1', 'ping', '-6', '-c', '2', '-W', '1', '-i', '0.2', '-I', '2001:db8:ff::1', '2001:db8:ff::2'), 'IPv6 loopbacks')
+    # Section 5: the locator unroutable, the routes come out; back, in.
+    ns!('pe1', 'ip', '-6', 'route', 'del', 'fc00:0:2::/48')
+    wait_for('the routes to go') { fib.call('pe1').none? { |r| r['dst'] == '10.255.0.2' } }
+    ns!('pe1', 'ip', '-6', 'route', 'add', 'fc00:0:2::/48', 'via', 'fc00:12::2')
+    wait_for('the routes to come back') { fib.call('pe1').any? { |r| r['dst'] == '10.255.0.2' } }
   end
 end

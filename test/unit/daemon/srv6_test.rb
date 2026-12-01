@@ -38,7 +38,7 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
   # answers them, and strict mode.
   class Kernel
     attr_reader :sent, :sids
-    attr_accessor :strict, :refuse
+    attr_accessor :strict, :refuse, :main_as_name
 
     def initialize
       @sent = []
@@ -54,12 +54,15 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
         result(argv, 0, "#{@strict}\n")
       in ['ip', '-j', '-6', 'route', 'show', 'proto', 'bgp']
         result(argv, 0, JSON.generate(@sids.collect do |sid, (action, table, dev)|
-          { 'dst' => sid, 'encap' => { 'encap_type' => 'seg6local', 'action' => action, 'vrftable' => table }, 'dev' => dev }
+          t = @main_as_name && table == '254' ? 'main' : table
+          { 'dst' => sid, 'encap' => { 'encap_type' => 'seg6local', 'action' => action, 'vrftable' => t }, 'dev' => dev }
         end))
       in ['ip', '-6', 'route', 'replace', sid, 'encap', 'seg6local', 'action', action, 'vrftable', table, 'dev', dev, 'proto', 'bgp']
         return result(argv, 2, "Error: Table has no associated VRF device.\n") if @refuse == dev
         @sids[sid] = [action, table, dev]
         result(argv, 0, '')
+      in ['ip', '-6', '-j', 'route', 'get', 'fibmatch', sid]
+        @fibmatch ? result(argv, 0, @fibmatch) : result(argv, 2, "RTNETLINK answers: Network is unreachable\n")
       in ['ip', '-6', 'route', 'del', sid, 'proto', 'bgp']
         @sids.delete(sid)
         result(argv, 0, '')
@@ -96,7 +99,8 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
   def test_what_the_block_refuses
     assert_equal('srv6: is a mapping', refused('main'))
     assert_match(/\Asrv6: locator is required/, refused({}))
-    assert_equal('srv6: unknown key(s) locatr: use one of locator, isisd, functions, encap, transposition, next_hop',
+    assert_equal('srv6: unknown key(s) locatr: use one of locator, isisd, functions, encap, transposition, next_hop, ' \
+                 'global, main_vrf',
                  refused('locatr' => 'main'))
     assert_equal('srv6: encap is encap or encap.red, not inline', refused('locator' => 'main', 'encap' => 'inline'))
     assert_equal('srv6: transposition is true or false, not "yes"', refused('locator' => 'main', 'transposition' => 'yes'))
@@ -108,6 +112,36 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
                  refused('locator' => { 'prefix' => 'fc00::/48' }))
     assert_match(/functions: start and size are numbers/, refused('locator' => 'main', 'functions' => { 'size' => 0 }))
     assert_nil(refused('locator' => 'main'))
+    # Pull request 5, the global table.
+    assert_match(/global needs main_vrf/, refused('locator' => 'main', 'global' => { 'ipv4' => true }))
+    assert_equal('srv6: global: unknown key(s) v4: use ipv4 and ipv6', refused('locator' => 'main', 'global' => { 'v4' => true }))
+    assert_equal('srv6: global: ipv6 is true or false, not 1', refused('locator' => 'main', 'global' => { 'ipv6' => 1 }))
+    assert_nil(refused('locator' => 'main', 'global' => { 'ipv4' => false }), 'off needs no device')
+  end
+
+  # RFC 9252 sections 5.3 and 5.4: one SID per global family, End.DT4 and
+  # End.DT6, vrftable 254 on main_vrf (measured: End.DT6 with the legacy
+  # `table 254` loses the reply). They come after the VRFs' functions.
+  def test_the_global_table_gets_a_sid_per_family
+    s = srv6({ 'locator' => STATIC, 'global' => { 'ipv4' => true, 'ipv6' => true }, 'main_vrf' => 'gmain' }).start
+    assert_equal(['fc00:0:1:e003::', 'End.DT4', 'global', 254, 'ipv4', 'installed'],
+                 s.rows[3].values_at('sid', 'behavior', 'vrf', 'table', 'family', 'state'))
+    assert_equal(['End.DT6', '254', 'gmain'], @kernel.sids['fc00:0:1:e004::'])
+    assert_equal('fc00:0:1:e003::', s.global_sid(1)['sid'])
+    assert_equal('End.DT6', s.global_sid(2)['behavior'])
+    assert_nil(s.sid_for('gmain', 1), 'a global SID is not a VRF\'s')
+    assert(s.global?(1) && s.global?(2))
+    assert(!srv6({ 'locator' => STATIC }).global?(1))
+  end
+
+  # The kernel reads vrftable 254 back as "main": a quiet sync must not
+  # put the SIDs in again.
+  def test_main_reads_back_as_254
+    s = srv6({ 'locator' => STATIC, 'global' => { 'ipv6' => true }, 'main_vrf' => 'gmain' }).start
+    @kernel.main_as_name = true
+    @kernel.sent.clear
+    s.sync!
+    assert_equal([], @kernel.sent)
   end
 
   # A static locator: one End.DT46 for A, End.DT4 and End.DT6 for B
@@ -299,5 +333,101 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
     red = speaker({}, 'srv6' => { 'locator' => STATIC, 'encap' => 'encap.red' },
                   'vrfs' => [{ 'name' => 'A', 'table' => 100, 'import' => ['65000:100'] }])
     assert_equal('encap.red', red.l3vpn.instance_variable_get(:@srv6_mode), 'H.Encaps.Red for what is received')
+  end
+
+  # --- The global table, pull request 5 ------------------------------
+
+  # An Fib::IpRoute stand-in: whether each SID resolves, which a test
+  # changes.
+  class Resolver
+    attr_accessor :reachable
+    def initialize ; @reachable = {} ; end
+    def resolve_sid(sid) ; @reachable[sid] ? %w[fc00:12::2 p1p2] : "no route to SID #{sid}" ; end
+  end
+
+  class Revalidating
+    attr_reader :asked
+    def revalidate(prefixes) ; (@asked ||= []) << prefixes ; [] ; end
+  end
+
+  # Section 5: a SID that does not resolve sets its routes aside, and one
+  # that comes to resolve has their prefixes decided again.
+  def test_reach_asks_once_and_redecides_on_a_change
+    ip = Resolver.new
+    reach = BGP::Daemon::Srv6::Reach.new(ip)
+    table = Revalidating.new
+    reach.instance_variable_set(:@table, table)
+    assert_equal('no route to SID fc00:0:2:e003::', reach.why_not('fc00:0:2:e003::', '10.255.0.2/32'))
+    reach.why_not('fc00:0:2:e003::', '10.255.0.3/32')
+    assert_equal([], reach.poll, 'nothing changed')
+    ip.reachable['fc00:0:2:e003::'] = true
+    assert_equal(['10.255.0.2/32', '10.255.0.3/32'], reach.poll)
+    assert_equal([['10.255.0.2/32', '10.255.0.3/32']], table.asked)
+    assert_nil(reach.why_not('fc00:0:2:e003::', '10.255.0.2/32'))
+  end
+
+  GLOBAL = { 'locator' => STATIC, 'global' => { 'ipv4' => true, 'ipv6' => true }, 'main_vrf' => 'gmain',
+             'next_hop' => 'fc00:12::1' }.freeze
+  ENH4 = { 'extended_nexthop' => [1, 1, 2] }.freeze
+
+  def test_global_ipv4_needs_the_extended_next_hop_for_ipv4_unicast
+    assert_match(/srv6 with global ipv4 needs \{extended_nexthop: \[1, 1, 2\]\} \(RFC 9252 section 5.3, RFC 8950\)/,
+                 speaker_refused({ 'srv6' => true }, 'srv6' => GLOBAL))
+    assert_nil(speaker_refused({ 'srv6' => true, 'capabilities' => [ENH4] }, 'srv6' => GLOBAL))
+  end
+
+  def global_route(prefix, peer: nil, structure: [32, 16, 16, 0, 0, 0])
+    psid = BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(
+      BGP::Prefix_sid::Srv6_sid_information.new('fc00:0:2:e003::', 'End.DT4', BGP::Prefix_sid::Srv6_sid_structure.new(*structure))))
+    peer ||= BGP::Rib::Peer.new(:address => 'fc00:12::2', :remote_as => 65000, :router_id => '10.255.0.2', :local_as => 65000)
+    BGP::Rib::Route.new(prefix, BGP::Path_attribute.new(BGP::Origin.new(0), BGP::As_path.new, psid), peer)
+  end
+
+  # The unicast decision's hook: section 7's checks, then section 5's,
+  # this one through the FIB's own `ip` when there is a FIB.
+  def test_the_decision_sets_a_global_route_aside
+    s = speaker({ 'srv6' => true, 'capabilities' => [ENH4] }, 'srv6' => GLOBAL, 'rib' => true)
+    plain = global_route('10.9.0.0/16')
+    plain.path_attribute.delete(BGP::Prefix_sid)
+    assert_nil(s.send(:srv6_ineligible, plain), 'no SRv6 L3 Service TLV, nothing to say')
+    assert_equal(:srv6_sid_invalid, s.send(:srv6_ineligible, global_route('10.255.0.2/32', structure: [32, 16, 16, 0, 16, 48])),
+                 'no label field, so nothing may be transposed (section 7)')
+    assert_nil(s.send(:srv6_ineligible, global_route('10.255.0.2/32')), 'no FIB: resolvability is the FIB\'s')
+    @kernel.instance_variable_set(:@fibmatch, nil)
+    f = speaker({ 'srv6' => true, 'capabilities' => [ENH4] }, 'srv6' => GLOBAL, 'fib' => { 'table' => 254 })
+    assert_equal(:srv6_sid_unreachable, f.send(:srv6_ineligible, global_route('10.255.0.2/32')))
+  end
+
+  # A route we originate goes to an srv6 neighbor with the global SID,
+  # whole, and the IPv6 next hop; to any other neighbor as before.
+  def test_an_originated_route_is_decorated_for_an_srv6_neighbor
+    s = speaker({ 'srv6' => true, 'capabilities' => [ENH4] }, 'srv6' => GLOBAL, 'rib' => true)
+    s.srv6.sync!
+    local = BGP::Rib::Route.new('10.255.0.1/32', BGP::Path_attribute.new(BGP::Origin.new(0), BGP::As_path.new,
+                                                                          BGP::Next_hop.new('10.0.0.1')), BGP::Rib::LocalPeer.new(:local_as => 65_000, :router_id => '10.0.0.1'))
+    plain = BGP::Rib::Export::Result.new(local.path_attribute, '10.0.0.1', nil)
+    rib_peer = BGP::Rib::Peer.new(:address => 'fc00:12::2', :remote_as => 65000, :router_id => '10.255.0.2', :local_as => 65000)
+    r = s.send(:srv6_decorate, local, rib_peer, plain)
+    info = r.path_attribute[BGP::Prefix_sid].srv6_l3_service.sid_information
+    assert_equal(['fc00:12::1', 'fc00:0:1:e000::', 19, [32, 16, 16, 0, 0, 0]],
+                 [r.next_hop, info.sid, info.behavior, info.structure.to_hash[:structure].values])
+    other = BGP::Rib::Peer.new(:address => '10.9.9.9', :remote_as => 65000, :router_id => '9.9.9.9', :local_as => 65000)
+    assert_same(plain, s.send(:srv6_decorate, local, other, plain), 'not an srv6 neighbor')
+    learned = global_route('10.255.0.2/32')
+    assert_same(plain, s.send(:srv6_decorate, learned, rib_peer, plain), 'only a route we originate')
+    @kernel.sids.clear
+    @kernel.refuse = 'gmain'
+    s.srv6.sync!
+    assert_equal(:srv6_sid_not_installed, s.send(:srv6_decorate, local, rib_peer, plain).reason)
+  end
+
+  # Section 5.4: an IPv6 route needs an IPv6 next hop of ours, and
+  # srv6: next_hop is one, unless export: next_hops names another.
+  def test_srv6s_next_hop_is_the_exports_ipv6_next_hop
+    s = speaker({}, 'srv6' => GLOBAL, 'export' => {})
+    assert_equal({ 2 => 'fc00:12::1' }, s.send(:export_options)[:next_hops])
+    s = speaker({}, 'srv6' => GLOBAL, 'export' => { 'next_hops' => { 2 => '2001:db8::9' } })
+    assert_equal({ 2 => '2001:db8::9' }, s.send(:export_options)[:next_hops])
+    assert_nil(speaker({}, 'export' => {}).send(:export_options)[:next_hops])
   end
 end
