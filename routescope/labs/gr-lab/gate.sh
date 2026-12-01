@@ -6,7 +6,7 @@
 # gate does, and exits 1 at the end if any failed.
 #
 #   1. Every session is Established: r1 to r2 with TCP MD5 and GTSM, r1
-#      to r3 with TCP-AO, s1 to r1.
+#      to r3 with TCP-AO, s1 to r1, and s1 to r2, multihop through r1.
 #   2. FRR restarts: its bgpd is killed and watchfrr starts it again. r1
 #      keeps r2's route stale (`restart`) while r2 is away, takes it
 #      fresh again at End-of-RIB, and sends r3 nothing: r3's count of
@@ -17,9 +17,12 @@
 #      (community 65535:6); s1 comes back and the community goes.
 #   4. Route refresh both ways: FRR's `clear bgp soft in` is answered by
 #      r1, and r1's `peer.refresh` reaches FRR.
-#
-# It changes the running lab and leaves it as it found it: s1's route
-# is withdrawn at the end.
+#   5. FRR as the LLGR helper: s1 announces 10.5.0.0/24 to r2 only, then
+#      stays away from r2 past its Restart Time. r2 keeps the route stale
+#      with LLGR_STALE and its seconds left, and takes it fresh when s1
+#      comes back.#
+# It changes the running lab and leaves it as it found it: s1's routes
+# are withdrawn at the end.
 #
 #   LAB=gr-lab routescope/labs/gr-lab/gate.sh
 set -uo pipefail
@@ -59,6 +62,11 @@ r3_updates() { peers "$R3" | val_rb 'd.first["updates"]'; }
 r3_holds_both() { path "$R3" 10.255.0.2/32 'p' && path "$R3" 10.4.0.0/24 'p'; }
 frr_neighbor() { vt 'show bgp neighbor 10.0.12.1 json'; }
 frr_up() { frr_neighbor | jq_rb 'd["10.0.12.1"]["bgpState"] == "Established"'; }
+frr_s1_up() { vt 'show bgp neighbor 10.0.14.2 json' | jq_rb 'd["10.0.14.2"]["bgpState"] == "Established"'; }
+# FRR's path for 10.5.0.0/24, s1's on its own session: `stale`,
+# `llgrSecondsRemaining` and the community `llgr-stale` in the LLGR
+# period (measured on FRR 10.7.1).
+frr_s1_path() { vt 'show bgp ipv4 unicast 10.5.0.0/24 json' | jq_rb "p = (d['paths'] || []).first; $1"; }
 # Route refresh counts: the requests r1 answered from r2, and the ones
 # FRR received from r1.
 r1_answered() { peers "$R1" | val_rb '(d.find { |r| r["address"] == "10.0.12.2" }["refresh"] || {})["answered"].to_i'; }
@@ -67,7 +75,7 @@ more_than() { [ "$("$1")" -gt "$2" ]; }
 
 all_up() {
   r1_peer 10.0.12.2 'p["state"] == "established"' && r1_peer 10.0.13.2 'p["state"] == "established"' &&
-    r1_peer 10.0.14.2 'p["state"] == "established"'
+    r1_peer 10.0.14.2 'p["state"] == "established"' && frr_s1_up
 }
 
 # 1. Every session, with its protection.
@@ -81,6 +89,7 @@ check "r1: r2 Established, auth md5, GTSM min TTL 255" r1_peer 10.0.12.2 \
 check "r1: r3 Established, auth tcp-ao" r1_peer 10.0.13.2 'p["state"] == "established" && p["auth"] == "tcp-ao"'
 check "r1: s1 Established" r1_peer 10.0.14.2 'p["state"] == "established"'
 check "FRR: session to r1 Established" frr_up
+check "FRR: session to s1 Established, multihop through r1" frr_s1_up
 check "r3: holds r2's 10.255.0.2/32 and s1's 10.4.0.0/24 through r1" r3_holds_both
 
 # 2. FRR restarts.
@@ -109,8 +118,18 @@ check "r1: answers FRR's route refresh" wait_for 20 more_than r1_answered "$a0"
 f0=$(frr_refreshes); docker exec "$R1" bgp4r-cli peer.refresh peer=10.0.12.2 >/dev/null
 check "FRR: receives r1's route refresh" wait_for 20 more_than frr_refreshes "$f0"
 
+# 5. FRR as the LLGR helper, of s1's session to it.
+api announce '{"prefixes":["10.5.0.0/24"],"next_hop":"10.0.14.2","peer":"10.0.12.2"}' >/dev/null
+check "FRR: holds s1's 10.5.0.0/24 on its own session" wait_for 60 frr_s1_path 'p && !p["stale"]'
+check "r1: never receives 10.5.0.0/24" path "$R1" 10.5.0.0/24 '!p'
+show "s1 llgr_long_restart toward r2" api behaviour '{"peer":"10.0.12.2","name":"llgr_long_restart","away":20}'
+check "FRR: 10.5.0.0/24 stale with LLGR_STALE past s1's Restart Time" wait_for 40 frr_s1_path \
+  'p["stale"] && p["llgrSecondsRemaining"].to_i > 0 && p["community"]["string"].include?("llgr-stale")'
+show "r2 show bgp ipv4 unicast 10.5.0.0/24" vt 'show bgp ipv4 unicast 10.5.0.0/24'
+check "FRR: s1 back, 10.5.0.0/24 fresh" wait_for 120 frr_s1_path '!p["stale"] && !p.key?("community")'
+
 show "r1 bgp4r-cli show.peers, at the end" peers "$R1"
-api withdraw '{"prefixes":["10.4.0.0/24"]}' >/dev/null
+api withdraw '{"prefixes":["10.4.0.0/24","10.5.0.0/24"]}' >/dev/null
 
 [ "$FAILED" -eq 0 ] && echo "gate: all checks passed" || echo "gate: a check failed"
 exit "$FAILED"

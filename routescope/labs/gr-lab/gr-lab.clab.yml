@@ -12,6 +12,12 @@
 #                               eth1 10.0.14.2
 #                         s1 (bgp4r-sim, AS 65004)
 #
+# s1 also has a session to r2, multihop through r1 (10.0.14.2 to
+# 10.0.12.2), so FRR is a helper too: s1 restarts on it and r2 keeps
+# s1's route through its own LLGR period. r2 takes only 10.5.0.0/24
+# from s1 and sends r1 only its own route, so r1, r2 and r3 see the
+# routes on r1's sessions as they would without it.
+#
 #   link      prefix          ends
 #   r1 - r2   10.0.12.0/30    r1:eth1 .1    r2:eth1 .2
 #   r1 - r3   10.0.13.0/30    r1:eth2 .1    r3:eth1 .2
@@ -99,6 +105,7 @@ topology:
         - s1:/lab
       exec:
         - ip addr add 10.0.14.2/30 dev eth1
+        - ip route add 10.0.12.0/30 via 10.0.14.1
 
   links:
     - endpoints: ["r1:eth1", "r2:eth1"]

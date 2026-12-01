@@ -1,0 +1,29 @@
+# A scenario for routescope's Scenarios panel: the session from r1 to
+# r3 is signed with TCP-AO (RFC 5925). The kernel counts each signed
+# segment it takes, for the whole namespace, as TCPAOGood, and each it
+# drops as TCPAOBad, TCPAOKeyNotFound or TCPAORequired; routescope's
+# `tcp_drops` reads them from /proc/net/netstat.
+name: TCP-AO
+description: >-
+  r1 and r3 sign their session with TCP-AO. Both say tcp-ao. A route
+  refresh from r1 makes both ends sign something, and both kernels
+  count good segments and drop none.
+timeout: 120
+
+steps:
+  - expect: { bgp_session: { node: r1, peer: 10.0.13.2, state: established, auth: tcp-ao } }
+    within: 90
+  - expect: { bgp_session: { node: r3, peer: 10.0.13.1, state: established, auth: tcp-ao } }
+    within: 30
+  - expect: { bgp_session: { node: r1, peer: 10.0.12.2, state: established, auth: md5, ttl_security: 1 } }
+
+  - bgp: peer.refresh
+    node: r1
+    peer: 10.0.13.2
+  - expect: { tcp_drops: { node: r3, counter: TCPAOGood, count: { min: 1 } } }
+    within: 30
+  - expect: { tcp_drops: { node: r1, counter: TCPAOGood, count: { min: 1 } } }
+    within: 30
+  - expect: { tcp_drops: { node: r3, counter: TCPAOBad, count: 0 } }
+  - expect: { tcp_drops: { node: r3, counter: TCPAOKeyNotFound, count: 0 } }
+  - expect: { tcp_drops: { node: r3, counter: TCPAORequired, count: 0 } }
