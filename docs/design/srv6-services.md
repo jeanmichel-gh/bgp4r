@@ -301,18 +301,22 @@ hand-built routes to FRR and to GoBGP.
 then decoded by `BGP::Update` with no error and no gap:
 
 ```
-Mp_reach 900e002c 0001 80 18 0000000000000000fd5e0000...0001 00 70 000101 0000fde800000001 c0a801
+Mp_reach 900e002c 0001 80 18 0000000000000000fd5e0000...0001 00 70 000103 0000fde800000001 c0a801
 Prefix_sid c02825 05 0022 00 01 001e 00 fc000000000100000000000000000000 00 0013 00 01 0006 20 10 10 00 10 30
 ```
 
 - The L3 Service TLV, one SID Information sub-TLV, one SID Structure.
 - **Transposed, always.** The SID is `fc00:0:1::`, the function zeroed;
   the structure says 32, 16, 16, 0, then Transposition Length 16 at
-  Offset 48. The label field is `000101`.
+  Offset 48. The label field is `000103` (corrected 2026-12-01: this
+  line said `000101`, a misreading of the capture).
 - **The transposed bits are at the top of the label field.** Function 1
   is `0x0001`; FRR writes those 16 bits from the first bit of the
-  3-octet field, so the 20-bit Label Value reads 16 (`0x00010`) and the
-  bottom bit is set. A reader taking the Label Value as the function
+  3-octet field, so the 20-bit Label Value reads 16 (`0x00010`). Below
+  it FRR sets the last of the three Traffic Class bits and the bottom of
+  stack bit, `0x3`; the IPv6 route's field is `000203` the same way. Why
+  the TC bit is set was not found; bgp4r's `000101` below, with it
+  clear, was read the same by FRR. A reader taking the Label Value as the function
   gets 16; FRR, reading bgp4r's routes below, got function 1 from Label
   Value 16. So the rule is: the transposed bits go into the label field
   at bit 0, left aligned, which is section 3.2.1's "shifted into an MPLS
