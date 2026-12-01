@@ -50,6 +50,17 @@ module BGP
     # the new and changed routes and withdraw the gone ones; send a
     # session that comes up the whole set. A withdrawal carries RFC 8277
     # section 2.4's Compatibility field, 0x800000.
+    #
+    # **SRv6, docs/design/srv6-services.md pull request 4.** A neighbor
+    # with `srv6: true` is sent each route the SRv6 way, RFC 9252 section
+    # 3.2.1's per neighbor MUST: the Prefix-SID with one L3 Service TLV,
+    # one SID Information sub-TLV and one SID Structure, the IPv6 next
+    # hop of section 5 (srv6: next_hop, else local_address or the
+    # session's address when IPv6), and in the label field either the
+    # function, transposed (section 4, the default), or 3, Implicit NULL,
+    # with the whole SID (sections 5.1 and 5.2). Only a route whose SID
+    # the kernel holds goes to it; one that loses its SID is withdrawn
+    # from it. Every other neighbor gets the MPLS form, as before.
     class VpnExporter
 
       Sent = Struct.new(:export, :since)
@@ -69,12 +80,14 @@ module BGP
         @lock.synchronize do
           now = exports.to_h { |e| [e.key, e] }
           changed = now.values.reject { |e| (s = @sent[e.key]) && s.export == e }
+          # Routes an srv6 neighbor was sent and that have no SID now.
+          lost = changed.select { |e| e.srv6.nil? && @sent[e.key]&.export&.srv6 }
           gone = (@sent.keys - now.keys).collect { |k| @sent.delete(k).export }
           at = Time.now
           changed.each { |e| @sent[e.key] = Sent.new(e, at) }
           unless changed.empty? && gone.empty?
             log(:info, "l3vpn: #{changed.size} VPN route(s) to announce, #{gone.size} to withdraw")
-            @speaker.peers.each { |p| send_to(p, changed, gone) }
+            @speaker.peers.each { |p| send_to(p, changed, gone, lost: lost) }
           end
           [changed, gone]
         end
@@ -140,14 +153,43 @@ module BGP
         end
         # A CE's routes (pull request 7) carry their own AS_PATH, ORIGIN
         # and Site of Origin, so they group by those too.
-        announced.group_by { |e| [e.vrf, afi(e), e.as_path, e.origin, e.soo] }.each do |(_, afi), es|
-          nh = next_hop(peer, afi)
+        srv6 = srv6?(peer)
+        announced.group_by { |e| [e.vrf, afi(e), e.as_path, e.origin, e.soo, srv6 && e.srv6] }.each do |(_, afi), es|
+          nh = srv6 ? srv6_next_hop(peer) : next_hop(peer, afi)
+          sid = srv6 && srv6_service(es.first.srv6)
           es.each_slice(PER_UPDATE) do |c|
-            nlris = c.collect { |e| { :prefix => e.prefix, :rd => rd(e.rd), :label => e.label } }
-            list << BGP::Update.new(path_attribute(peer, afi, nh, nlris, c.first))
+            nlris = c.collect { |e| { :prefix => e.prefix, :rd => rd(e.rd), :label => sid ? sid[1] : e.label } }
+            list << BGP::Update.new(path_attribute(peer, afi, nh, nlris, c.first, sid && sid[0]))
           end
         end
         list
+      end
+
+      # The Prefix-SID and the label value for one SID, as Daemon::Srv6
+      # gives it: { 'sid', 'behavior', 'structure' => [block, node,
+      # function, argument] }. Transposed, the function is taken out of
+      # the SID and carried at the top of the label (RFC 9252 section 4;
+      # BGP::Srv6.transpose, FRR 10.7.1's placement); otherwise the label
+      # is 3 and the SID whole, Offset and Length 0.
+      def srv6_service(s)
+        block, node, function, argument = s['structure']
+        if @speaker.srv6.transposition
+          sid, label = BGP::Srv6.transpose(s['sid'], block + node, function)
+          tl, to = function, block + node
+        else
+          sid, label, tl, to = s['sid'], 3, 0, 0
+        end
+        info = BGP::Prefix_sid::Srv6_sid_information.new(sid, s['behavior'],
+          BGP::Prefix_sid::Srv6_sid_structure.new(block, node, function, argument, tl, to))
+        [BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(info)), label]
+      end
+
+      # The IPv6 next hop of an SRv6 route (RFC 9252 section 5: "one of
+      # the egress PE's IPv6 addresses"), or nil when there is none.
+      def srv6_next_hop(peer)
+        [@speaker.srv6.next_hop, @speaker.local_address, peer.local_ip].compact.collect(&:to_s).find do |a|
+          IPAddr.new(a).ipv6? rescue false
+        end
       end
 
       private
@@ -160,10 +202,27 @@ module BGP
 
       def afi(export) ; export.prefix.include?(':') ? 2 : 1 ; end
 
-      # What one session takes of these: only its negotiated families.
-      def send_to(peer, announced, withdrawn)
+      # A speaker with no srv6: block, or a test's stand-in without one,
+      # sends no route the SRv6 way.
+      def srv6?(peer)
+        @speaker.respond_to?(:srv6) && @speaker.srv6 && peer.respond_to?(:srv6?) && peer.srv6?
+      end
+
+      # What one session takes of these: only its negotiated families. A
+      # neighbor with srv6 takes only routes with a SID, and is withdrawn
+      # those it was sent that have lost theirs (lost) or are gone with
+      # one.
+      def send_to(peer, announced, withdrawn, lost: [])
         ok = afis(peer)
         return if ok.empty?
+        if srv6?(peer)
+          unless srv6_next_hop(peer)
+            log(:warn, "l3vpn: no IPv6 next hop for SRv6 neighbor #{peer.address}: set srv6: next_hop")
+            return
+          end
+          announced = announced.reject { |e| e.srv6.nil? }
+          withdrawn = withdrawn.select(&:srv6) + lost
+        end
         announced = announced.select { |e| ok.include?(afi(e)) }
         withdrawn = withdrawn.select { |e| ok.include?(afi(e)) }
         return if announced.empty? && withdrawn.empty?
@@ -178,7 +237,7 @@ module BGP
       # A CE route keeps the CE's AS_PATH and ORIGIN; ours are empty and
       # IGP. Its Site of Origin rides beside the Route Targets as a Route
       # Origin extended community (RFC 4360 section 5).
-      def path_attribute(peer, afi, nh, nlris, export)
+      def path_attribute(peer, afi, nh, nlris, export, prefix_sid = nil)
         path = Array(export.as_path)
         path = [@speaker.my_as] + path if peer.ebgp?
         attrs = [BGP::Origin.new(export.origin || 0), BGP::As_path.new(*path)]
@@ -187,6 +246,7 @@ module BGP
         rts = export.route_targets.collect { |t| BGP::Route_target.new(*rd(t)) }
         rts << BGP::Route_origin.new(*rd(export.soo)) if export.soo
         attrs << BGP::Extended_communities.new(*rts) unless rts.empty?
+        attrs << prefix_sid if prefix_sid
         BGP::Path_attribute.new(*attrs)
       end
 

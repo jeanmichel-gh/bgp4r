@@ -565,12 +565,13 @@ module Features
 
     'srv6-vpn' => {
       :area  => 'routing',
-      :about => 'VPN routes over SRv6, received: the SID from the L3 Service TLV, section 7 ineligibility, the resolvability check, seg6 routes in the VRFs',
+      :about => 'VPN routes over SRv6: the SID from the L3 Service TLV, section 7 ineligibility, the resolvability check, seg6 routes in the VRFs; the locator from isisd, a SID per VRF, and the routes sent with it',
       :rfc   => 'RFC 9252 sections 4, 5 and 7; RFC 8986 sections 5.1 and 5.2; RFC 7606 section 2',
       :doc   => 'docs/design/srv6-services.md',
-      :unit  => %w[rib/srv6_service_test rib/vpn_table_test rib/vpn_transport_test rib/vrf_fib_test rib/l3vpn_test],
+      :unit  => %w[rib/srv6_service_test rib/vpn_table_test rib/vpn_transport_test rib/vrf_fib_test rib/l3vpn_test
+                   daemon/srv6_test daemon/vpn_exporter_test],
       :functional => %w[vpn_daemon_test],
-      :lab   => %w[srv6_vrf_netns_test],
+      :lab   => %w[srv6_vrf_netns_test srv6_pe_netns_test],
     },
 
     'vrfs' => {

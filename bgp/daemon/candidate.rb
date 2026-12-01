@@ -166,7 +166,9 @@ module BGP
         'rib' => 'the table is built in Speaker#initialize and every session is attached to it',
         'router_id' => 'every session carries it in its OPEN and the Loc-RIB is keyed by it',
         'as' => 'every session carries it in its OPEN and the export rules compare against it',
-        'socket' => 'the control socket is bound once, and this request arrived on it'
+        'socket' => 'the control socket is bound once, and this request arrived on it',
+        'srv6' => 'the locator is read and the functions given out once, when Daemon::Srv6 is ' \
+                  'built, and Speaker#reconfigure does not read the block (bgp/daemon/srv6.rb)'
       }.freeze
 
       # The one it falls back to, which is true of every remaining key:
@@ -193,6 +195,9 @@ module BGP
                       'starts listening (bgp/daemon/tcp_auth.rb)',
         'tcp_ao' => 'the listener holds each passive peer\'s TCP-AO keys, set once, when bgp4rd ' \
                     'starts listening (bgp/daemon/tcp_auth.rb)',
+        'srv6' => 'it is checked once, when bgp4rd starts, against the srv6: block and the ' \
+                  'neighbor\'s capabilities (Speaker#check_srv6_neighbors), so a commit could ' \
+                  'turn it on for a neighbor that cannot carry an SRv6 route',
         'record' => 'the Recorder is built once, in Peer#initialize, and counts ' \
                     'established_count and flaps across sessions, so a bounce deliberately ' \
                     'leaves those alone and replacing it would reset them'
