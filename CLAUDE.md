@@ -1455,6 +1455,20 @@ test/functional/lab/     lab tests: loopback speaker test and one Compose test p
                          8.4.4 has no such family. It carries the two
                          GoBGP 3.23.0 crashes this family found, one of
                          them on entirely conformant traffic;
+                         srv6_fault_frr_test.rb and
+                         srv6_fault_gobgp_test.rb send `BGP::Fault::SRV6`
+                         through bgp4r-sim's `fault` action, one VPN route
+                         each, and read the router's RIB. **No router
+                         does RFC 9252 section 7's treat-as-withdraw**:
+                         FRR 10.5.1 does attribute discard on three
+                         malformed cases and resets with 3/5 on a short
+                         SID Information and on an unknown sub-TLV,
+                         which section 7 says is not malformed; GoBGP
+                         does attribute discard on all five, and 3.23.0
+                         **panics** on that unknown sub-TLV. The FRR one
+                         sends an IPv4 next hop, since a standalone bgpd
+                         10 refuses the Extended Next Hop with no zebra;
+                         docs/design/srv6-services.md, pull request 2;
                          attr_set_gobgp_test.rb is the only one that runs
                          a router **in the middle**, two bgp4r speakers
                          with a gobgpd between them, because RFC 6368's
@@ -1719,6 +1733,17 @@ each held to FRR's own `lastErrorCodeSubcode` and
 under `FRR_BGPD` for the same reason; 8.4.4 is measured by CI:
 ```
 ruby -I. test/functional/lab/cease_frr_test.rb
+```
+
+RFC 9252's SRv6 Service TLV cases, `BGP::Fault::SRV6`, sent by
+bgp4r-sim to each router, whose answers are recorded per version. FRR
+needs `FRR_BGPD` on the owner's VM, as the other FRR files do, and
+asserts only against 10; GoBGP 3.23.0 and 4.10.0 each have a table.
+`SRV6_PROBE=1` prints what the router did instead of asserting. 15 and
+50 seconds:
+```
+ruby -I. test/functional/lab/srv6_fault_frr_test.rb
+ruby -I. test/functional/lab/srv6_fault_gobgp_test.rb
 ```
 
 A flow spec rule from bgp4r read back by each router, which is the only
@@ -1986,7 +2011,7 @@ CI: `.github/workflows/test.yml` runs both suites on every push to master and ev
 
 `.github/workflows/capture.yml` is the one workflow that deploys a containerlab lab: it builds the `lab-node`, BIRD and GoBGP images, deploys `routescope/labs/bgp4r-lab`, `routescope/labs/rr-lab` and `routescope/labs/fwd-lab` in a job each, and runs each one's `capture.sh`, on demand and on a push that changes `routescope/labs/` or the Dockerfile. Its log is what routescope's BGP fixtures are cut from. **rr-lab's `capture.sh` also checks**: it prints one `CHECK ok` or `CHECK FAIL` line per RFC 4456 fact and fails the job when one fails, because the scenario language has no key for ORIGINATOR_ID or CLUSTER_LIST. **fwd-lab's does the same for forwarding**, because the scenario language has no ping step.
 
-Baseline on 2026-12-01: 4725 tests, 42699 assertions, all passing. The assertion count fell from 33865 with phase 2 of `bgp/gen` and nothing was weakened: `test/unit/gen_test.rb` asserts once per generated feed now, with every faulty message named in the failure, where it asserted once per message. Line coverage of `bgp/` from the unit suite: 96.4%, measured on 2026-11-06 and not since.
+Baseline on 2026-12-01: 4738 tests, 42821 assertions, all passing. The assertion count fell from 33865 with phase 2 of `bgp/gen` and nothing was weakened: `test/unit/gen_test.rb` asserts once per generated feed now, with every faulty message named in the failure, where it asserted once per message. Line coverage of `bgp/` from the unit suite: 96.4%, measured on 2026-11-06 and not since.
 
 **That coverage figure is 98.5% for the library and the rest is the two
 programs, not a gap anywhere else.** Measured the same run: with

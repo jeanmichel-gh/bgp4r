@@ -591,7 +591,9 @@ module LabHelper
     rescue Errno::ECHILD
       true
     end
-    private :exited?
+    # Public: srv6_fault_gobgp_test.rb asks it after each case, since a
+    # GoBGP 3.23.0 that panics on one is a verdict and not a harness fault.
+    public :exited?
 
     def down
       @log_text = log

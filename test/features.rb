@@ -250,6 +250,7 @@ module Features
       :about => 'SRv6 Service TLVs in the Prefix-SID, and transposition',
       :rfc   => 'RFC 9252, RFC 8986 section 10.2',
       :unit  => %w[path_attributes/prefix_sid_srv6_test srv6_test],
+      :lab   => %w[srv6_fault_frr_test srv6_fault_gobgp_test],
     },
 
     'attr-set' => {

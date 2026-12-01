@@ -2616,7 +2616,11 @@ Actions, as `action => [path, body keys]`, which is the table
 The first ten are routescope's `Drivers::Sim::ACTIONS`. `behaviour` is
 newer, from `docs/design/bgp-operations.md`, and routescope does not
 send it yet. `/api/topology` lists the names of each kind: `faults`,
-`refresh_faults`, `gr_faults`, `llgr_faults` and `behaviours`.
+`refresh_faults`, `gr_faults`, `llgr_faults`, `srv6_faults` and `behaviours`.
+An `srv6_` case (`BGP::Fault::SRV6`, docs/design/srv6-services.md) is a
+VPN route carrying a faulty Prefix-SID: it takes one prefix and a
+`next_hop`, the session's own address unless given, and no `afi` or
+`safi`.
 
 **A `gr_` behaviour makes the sim the speaker that restarts** (RFC 4724
 section 4.2, RFC 8538). The sim's peer must list a GR capability of its

@@ -841,6 +841,54 @@ class BGP_Sim_Injector_Test < Test::Unit::TestCase
     assert_equal(%w[llgr_without_gr llgr_reserved_flags], injector.topology[:llgr_faults])
   end
 
+  # ---- SRv6, docs/design/srv6-services.md pull request 2 ---------------
+
+  def test_the_topology_lists_the_srv6_faults
+    assert_equal(BGP::Fault.srv6_names.collect(&:to_s), injector.topology[:srv6_faults])
+  end
+
+  # The octets are Fault.srv6_update's, so one name is one set of octets
+  # for the sim and the matrix, toward an internal peer with a LOCAL_PREF
+  # and an empty AS_PATH, and the session's own address as next hop.
+  def test_an_srv6_fault_sends_the_catalogs_own_octets
+    ibgp = [FakePeer.new('10.0.10.2', 65_001, 65_001)]
+    inj = injector({}, ibgp)
+    inj.act('fault', 'case' => 'srv6_sid_info_short', 'prefixes' => ['192.0.2.0/24'])
+    want = BGP::Fault.srv6_update(:srv6_sid_info_short, :local_pref => 100, :next_hop => '10.0.0.1',
+                                                       :prefix => '192.0.2.0/24').to_shex
+    assert_equal(want, ibgp.first.updates.first.to_shex)
+  end
+
+  def test_an_srv6_fault_toward_an_external_peer_carries_our_as
+    injector.act('fault', 'case' => 'srv6_tlv_empty', 'next_hop' => '2001:db8::1')
+    pa = peer.updates.first.path_attribute
+    assert_equal('65001', pa[:as_path].as_path)
+    assert_nil(pa[:local_pref])
+    assert_equal('2001:db8::1', pa[:mp_reach].nexthops)
+  end
+
+  def test_every_srv6_case_can_be_injected
+    BGP::Fault.srv6_names.each do |name|
+      inj = injector
+      inj.act('fault', 'case' => name.to_s)
+      assert_equal(1, peer.updates.size, "#{name} sent nothing")
+    end
+  end
+
+  def test_an_srv6_fault_refuses_a_family_and_a_second_prefix
+    e = assert_raise(BGP::Sim::Injector::Refused) { injector.act('fault', 'case' => 'srv6_tlv_empty', 'afi' => 1) }
+    assert_match(/SRv6 case and takes no afi/, e.message)
+    e = assert_raise(BGP::Sim::Injector::Refused) do
+      injector.act('fault', 'case' => 'srv6_tlv_empty', 'prefixes' => ['192.0.2.0/24', '192.0.2.1/32'])
+    end
+    assert_match(/takes one prefix, not 2/, e.message)
+  end
+
+  def test_an_unknown_case_names_the_srv6_cases_too
+    e = assert_raise(BGP::Sim::Injector::Refused) { injector.act('fault', 'case' => 'nope') }
+    assert_match(/srv6_tlv_empty/, e.message)
+  end
+
   def test_a_route_refresh_defaults_to_ipv4_unicast
     injector.act('refresh', {})
     assert_equal('ffffffffffffffffffffffffffffffff00170500010001', peer.hex.first)

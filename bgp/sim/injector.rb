@@ -360,6 +360,7 @@ module BGP
           :behaviours        => BGP::Fault.behaviour_names.collect { |n| n.to_s },
           :gr_faults         => BGP::Fault.gr_names.collect { |n| n.to_s },
           :llgr_faults       => BGP::Fault.llgr_names.collect { |n| n.to_s },
+          :srv6_faults       => BGP::Fault.srv6_names.collect { |n| n.to_s },
           :specimens         => BGP::Specimen.names.collect { |n| n.to_s } }
       end
 
@@ -585,9 +586,10 @@ module BGP
         return refresh_fault(name, block) if BGP::Fault.refresh_names.include?(name.to_sym)
         return gr_fault(name, block) if BGP::Fault.gr_names.include?(name.to_sym)
         return llgr_fault(name, block) if BGP::Fault.llgr_names.include?(name.to_sym)
+        return srv6_fault(name, block) if BGP::Fault.srv6_names.include?(name.to_sym)
         unless BGP::Fault.names.include?(name.to_sym)
           raise Refused, "fault: unknown case #{name.inspect}; the catalog has " \
-                         "#{(BGP::Fault.names + BGP::Fault.refresh_names + BGP::Fault.gr_names + BGP::Fault.llgr_names).join(', ')}"
+                         "#{(BGP::Fault.names + BGP::Fault.refresh_names + BGP::Fault.gr_names + BGP::Fault.llgr_names + BGP::Fault.srv6_names).join(', ')}"
         end
         both = block.keys & %w[afi safi]
         raise Refused, "fault: #{name} is an UPDATE case and takes no #{both.join(' or ')}" unless both.empty?
@@ -718,6 +720,29 @@ module BGP
         end
         publish(FAULT, "injected fault #{name}", :case => name, :afi => afi, :safi => safi)
         result.merge(:case => name, :afi => afi, :safi => safi)
+      end
+
+      # One `BGP::Fault::SRV6` case: a route carrying a faulty Prefix-SID,
+      # docs/design/srv6-services.md pull request 2. `prefixes` names the
+      # one route, one prefix, and `next_hop` defaults to the session's
+      # own address, so an IPv6 session sends RFC 9252's IPv6 next hop.
+      # An internal peer is sent a LOCAL_PREF, as an internal route
+      # carries one (RFC 4271 section 5.1.5), and an external one our AS.
+      def srv6_fault(name, block)
+        extra = block.keys & %w[afi safi]
+        raise Refused, "fault: #{name} is an SRv6 case and takes no #{extra.join(' or ')}" unless extra.empty?
+        prefixes = Array(block['prefixes'])
+        raise Refused, "fault: #{name} takes one prefix, not #{prefixes.size}" if prefixes.size > 1
+        result = send_to(targets(block), 'fault') { |peer|
+          msg = BGP::Fault.srv6_update(name.to_sym,
+                                       :my_as      => (peer.ebgp? ? @speaker.my_as : nil),
+                                       :local_pref => (peer.ebgp? ? nil : 100),
+                                       :next_hop   => block.fetch('next_hop', peer.local_ip),
+                                       :prefix     => prefixes.first)
+          send_one(peer, msg, 'fault', 1)
+        }
+        publish(FAULT, "injected fault #{name}", :case => name, :prefixes => prefixes)
+        result.merge(:case => name, :prefixes => prefixes)
       end
 
       # One `BGP::Fault::GR` case: a malformed Hard Reset. It takes no
