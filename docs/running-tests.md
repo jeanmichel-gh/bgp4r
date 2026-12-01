@@ -19,7 +19,7 @@ amounts. Measured 2026-11-03:
 
 | Tier | What it needs | Files | Time | Command |
 |---|---|---:|---|---|
-| unit | Ruby | 206 | 21s | `ruby test/run_unit.rb` |
+| unit | Ruby | 208 | 21s | `ruby test/run_unit.rb` |
 | functional | a loopback socket | 38 | 18s | one file at a time, below |
 | lab | gobgpd, FRR, Docker or root | 53 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
 
@@ -85,6 +85,7 @@ What it can say about a route.
 | `mp-reach` | 3 | 0 | 0 | MP_REACH_NLRI and MP_UNREACH_NLRI, the gates every family goes through |
 | `tunnel-encap` | 2 | 0 | 0 | Tunnel encapsulation and the PMSI tunnel |
 | `segment-routing` | 1 | 0 | 0 | The BGP Prefix-SID |
+| `srv6` | 2 | 0 | 0 | SRv6 Service TLVs in the Prefix-SID, and transposition |
 | `attr-set` | 1 | 0 | 1 | ATTR_SET, a path attribute set inside a path attribute |
 
 ### session
@@ -864,6 +865,17 @@ lab/speaker.rb and the five topologies under lab/topologies.
 ruby test/run_feature.rb speaker
 ```
 
+### `srv6`
+
+SRv6 Service TLVs in the Prefix-SID, and transposition.
+
+- RFC 9252, RFC 8986 section 10.2
+- 2 unit files
+
+```
+ruby test/run_feature.rb srv6
+```
+
 ### `tcp-ao`
 
 tcp_ao on a neighbor: TCP-AO keys, every segment signed, the first key the one a session starts on.
@@ -1223,5 +1235,5 @@ test file has to be tagged before the suite is green again, which is
 the same arrangement `test/unit/lab_groups_test.rb` has with the CI
 matrix.
 
-297 of 297 test files are tagged. The
+299 of 299 test files are tagged. The
 remainder, if any, is what the guard names.

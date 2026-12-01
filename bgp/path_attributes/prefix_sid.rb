@@ -33,6 +33,9 @@ module BGP
   #   Prefix_sid.new(:label_index => 100, :srgb => [[16000, 1000]])
   #   Prefix_sid.new(wire_bytes)
   #
+  # RFC 9252's SRv6 L3 and L2 Service TLVs, types 5 and 6, are in
+  # prefix_sid_srv6.rb.
+  #
   # TLVs keep their order, and one bgp4r does not know is kept as it came
   # (RFC 8669 section 3: unknown TLVs are ignored and propagated
   # unmodified). Nothing is checked when building, so a test can send a
@@ -198,7 +201,12 @@ module BGP
         if (srgb = h[:srgb])
           add(srgb.is_a?(Hash) ? Originator_srgb.new(srgb) : Originator_srgb.new(*srgb))
         end
-        [h[:tlvs]].flatten.compact.each { |t| add Tlv.new(t) }
+        # RFC 9252's two Service TLVs, after RFC 8669's: the hash has one
+        # key per kind, so this is the order across kinds.
+        TLVS.each_value { |k| add k.new(h[k::KEY]) if h[k::KEY] }
+        # A second SRv6 Service TLV hashes here under its own key, so the
+        # list is read through the same registry.
+        [h[:tlvs]].flatten.compact.each { |t| add Prefix_sid.tlv_from_hash(t, TLVS) }
       else
         add(*args)
       end
@@ -236,7 +244,12 @@ module BGP
     # that hash a value list carry a {:tail=>hex} entry instead.
     def to_hash
       h = {}
-      known, unknown = @tlvs.partition { |t| t.is_a?(Label_index) or t.is_a?(Originator_srgb) }
+      # The first of each SRv6 Service TLV has a key; a second one goes
+      # with the TLVs bgp4r does not read, as the octets it came as.
+      firsts = TLVS.values.collect { |k| @tlvs.find { |t| t.is_a?(k) } }.compact
+      known, unknown = @tlvs.partition do |t|
+        t.is_a?(Label_index) or t.is_a?(Originator_srgb) or firsts.any? { |f| f.equal?(t) }
+      end
       known.each { |t| h = h.merge(t.to_hash) }
       h[:tlvs] = unknown.collect(&:to_hash) unless unknown.empty?
       h = h.merge(tail_entry) if tail
@@ -271,6 +284,7 @@ module BGP
         @tlvs << case type
                  when LABEL_INDEX     then len == 7 ? Label_index.new(body) : Tlv.new(type, body)
                  when ORIGINATOR_SRGB then (len >= 2 and (len - 2) % 6 == 0) ? Originator_srgb.new(body) : Tlv.new(type, body)
+                 when SRV6_L3_SERVICE, SRV6_L2_SERVICE then Prefix_sid.read_tlv(type, body, TLVS)
                  else                      Tlv.new(type, body)
                  end
         i += 3 + len
@@ -278,6 +292,8 @@ module BGP
     end
 
   end
+
+  require 'bgp/path_attributes/prefix_sid_srv6'
 
   Attr.register(ATTR::PREFIX_SID, Prefix_sid, :prefix_sid) { |v| Prefix_sid.new(v) }
 

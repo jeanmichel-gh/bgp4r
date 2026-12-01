@@ -245,6 +245,13 @@ module Features
       :unit  => %w[path_attributes/prefix_sid_test],
     },
 
+    'srv6' => {
+      :area  => 'attributes',
+      :about => 'SRv6 Service TLVs in the Prefix-SID, and transposition',
+      :rfc   => 'RFC 9252, RFC 8986 section 10.2',
+      :unit  => %w[path_attributes/prefix_sid_srv6_test srv6_test],
+    },
+
     'attr-set' => {
       :area  => 'attributes',
       :about => 'ATTR_SET, a path attribute set inside a path attribute',
