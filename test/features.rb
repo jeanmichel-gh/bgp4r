@@ -573,7 +573,7 @@ module Features
                    daemon/srv6_test daemon/vpn_exporter_test rib/fib_test rib/ip_route_test rib/update_builder_test
                    rib/router_test],
       :functional => %w[vpn_daemon_test],
-      :lab   => %w[srv6_vrf_netns_test srv6_pe_netns_test],
+      :lab   => %w[srv6_vrf_netns_test srv6_pe_netns_test srv6_labs_topology_test],
     },
 
     'vrfs' => {

@@ -211,6 +211,7 @@ module LabGroups
       rr_lab_topology_test
       speaker_router_test
       speaker_test
+      srv6_labs_topology_test
       srv6_pe_netns_test
       srv6_vrf_netns_test
     ],

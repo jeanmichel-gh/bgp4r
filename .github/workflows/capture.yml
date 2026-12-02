@@ -6,7 +6,8 @@ name: Capture
 # routescope's BGP driver commands, to the job log. Runs on demand, and on
 # a push that changes the lab or this file.
 #
-# It is also the one place bgp4r-lab, rr-lab, fwd-lab, bfd-frr-lab, gr-lab, rpki-lab and bmp-lab are deployed
+# It is also the one place bgp4r-lab, rr-lab, fwd-lab, bfd-frr-lab, gr-lab, rpki-lab, bmp-lab,
+# srv6-l3vpn-ruby and srv6-l3vpn-frr are deployed
 # at all, so a lab that does not come up fails here first. One job per
 # lab, each on its own runner.
 on:
@@ -201,3 +202,63 @@ jobs:
         if: failure()
         run: |
           for n in r1 r2 s1 m1; do echo "--- $n"; docker logs --tail 80 clab-bmp-lab-$n 2>&1 || true; done
+
+  # srv6-l3vpn-ruby, BGP services over SRv6 (RFC 9252) with isis4r and
+  # bgp4rd as both PEs: VRFs both ways, the global table, an injector's
+  # SID moving, and a SID that stops resolving (docs/design/srv6-services.md).
+  # Its gate.sh checks every SID and route a scenario cannot name yet. It
+  # needs isis4r's image, built here from the isis repository with its
+  # two build contexts, as a sibling checkout each.
+  srv6-l3vpn-ruby:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git clone -q --depth 1 https://github.com/jeanmichel-gh/bfd4r ../bfd4r
+          git clone -q --depth 1 https://github.com/jeanmichel-gh/isis ../isis
+          git clone -q --depth 1 https://github.com/jeanmichel-gh/datalink-socket ../datalink-socket
+      - name: containerlab, modules and images
+        run: |
+          bash -c "$(curl -sL https://get.containerlab.dev)"
+          sudo modprobe vrf; sudo modprobe mpls_router
+          lab/bases.sh Dockerfile ../isis/Dockerfile
+          docker build -q --target lab-node --build-context bfd4r=../bfd4r -t bgp4r-lab:latest .
+          docker build -q --build-context datalink-socket=../datalink-socket --build-context bfd4r=../bfd4r -t isis4r:latest ../isis
+      - name: srv6-l3vpn-ruby up
+        run: sudo containerlab deploy -t routescope/labs/srv6-l3vpn-ruby/srv6-l3vpn-ruby.clab.yml
+      - name: gate
+        run: bash routescope/labs/srv6-l3vpn-ruby/gate.sh
+      - name: logs on failure
+        if: failure()
+        run: |
+          for n in pe1 pe1-bgp p pe2 pe2-bgp inj; do echo "--- $n"; docker logs --tail 80 clab-srv6-l3vpn-ruby-$n 2>&1 || true; done
+
+  # srv6-l3vpn-frr, the interop lab: bgp4rd as one SRv6 L3VPN PE and FRR
+  # 10.7.1 as the other. Its gate.sh checks what each reads of the
+  # other's transposed SIDs, and the pings across.
+  srv6-l3vpn-frr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git clone -q --depth 1 https://github.com/jeanmichel-gh/bfd4r ../bfd4r
+          git clone -q --depth 1 https://github.com/jeanmichel-gh/isis ../isis
+          git clone -q --depth 1 https://github.com/jeanmichel-gh/datalink-socket ../datalink-socket
+      - name: containerlab, modules and images
+        run: |
+          bash -c "$(curl -sL https://get.containerlab.dev)"
+          sudo modprobe vrf; sudo modprobe mpls_router
+          docker pull -q quay.io/frrouting/frr:10.7.1
+          lab/bases.sh Dockerfile ../isis/Dockerfile
+          docker build -q --target lab-node --build-context bfd4r=../bfd4r -t bgp4r-lab:latest .
+          docker build -q --build-context datalink-socket=../datalink-socket --build-context bfd4r=../bfd4r -t isis4r:latest ../isis
+      - name: srv6-l3vpn-frr up
+        run: sudo containerlab deploy -t routescope/labs/srv6-l3vpn-frr/srv6-l3vpn-frr.clab.yml
+      - name: gate
+        run: bash routescope/labs/srv6-l3vpn-frr/gate.sh
+      - name: logs on failure
+        if: failure()
+        run: |
+          for n in pe1 pe1-bgp p pe2; do echo "--- $n"; docker logs --tail 80 clab-srv6-l3vpn-frr-$n 2>&1 || true; done
