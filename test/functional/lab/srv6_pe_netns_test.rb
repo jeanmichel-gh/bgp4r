@@ -72,6 +72,8 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
       sh!('ip', 'netns', 'add', "#{P}-#{n}")
       ns!(n, 'ip', 'link', 'set', 'lo', 'up')
       ns!(n, 'sysctl', '-qw', 'net.ipv4.ip_forward=1', 'net.ipv6.conf.all.forwarding=1')
+      # The GitHub runner's rp_filter, so a run here is a run there.
+      ns!(n, 'sysctl', '-qw', 'net.ipv4.conf.all.rp_filter=2', 'net.ipv4.conf.default.rp_filter=2')
     end
     link('c1', 'ce1', 'p1c', 'pe1')
     link('p1p2', 'pe1', 'p2p1', 'pe2')
@@ -81,6 +83,10 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
     ns!('pe1', 'ip', '-6', 'route', 'add', 'fc00:0:2::/48', 'via', 'fc00:12::2')
     ns!('pe2', 'ip', '-6', 'route', 'add', 'fc00:0:1::/48', 'via', 'fc00:12::1')
     %w[pe1 pe2].each do |pe|
+      # Reverse path filtering off on a PE, before its devices exist:
+      # with rp_filter 2, the runner's default, End.DT4 and End.DT46 drop
+      # the IPv4 packet they decapsulate (srv6_vrf_netns_test.rb).
+      ns!(pe, 'sysctl', '-qw', 'net.ipv4.conf.all.rp_filter=0', 'net.ipv4.conf.default.rp_filter=0')
       # Each VRF also has a label (l3vpn: labels), whose route the
       # exporter needs before it sends anything.
       sh('modprobe', 'mpls_router')
