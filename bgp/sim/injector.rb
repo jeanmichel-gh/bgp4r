@@ -115,7 +115,7 @@ module BGP
         'session.start' => %w[peer],
         'session.flap'  => %w[peer count interval],
         'refresh'       => %w[peer afi safi subtype],
-        'behaviour'     => %w[peer name afi safi away drop prefixes]
+        'behaviour'     => %w[peer name afi safi away drop prefixes spec by locator label]
       }.freeze
 
       # The keys that go with each of the four selectors that are not an
@@ -773,7 +773,8 @@ module BGP
                          "this injector has #{BGP::Fault.behaviour_names.join(', ')}"
         end
         return gr_behaviour(name, block) if name.start_with?('gr_', 'llgr_')
-        extra = block.keys & %w[away drop prefixes]
+        return srv6_behaviour(name, block) if name.start_with?('srv6_')
+        extra = block.keys & %w[away drop prefixes spec by locator label]
         raise Refused, "behaviour: #{name} takes no #{extra.join(' or ')}" unless extra.empty?
         afi = integer(block, 'afi', 1)
         safi = integer(block, 'safi', 1)
@@ -781,6 +782,41 @@ module BGP
         result = send_to(targets(block), 'behaviour') { |peer| send_one(peer, msg, 'behaviour', 0) }
         publish(FAULT, "behaviour #{name}", :behaviour => name, :afi => afi, :safi => safi)
         result.merge(:behaviour => name, :afi => afi, :safi => safi)
+      end
+
+      # A locator nothing routes, for srv6_sid_unroutable: IPv6 documentation
+      # space (RFC 3849), which no lab's IGP carries.
+      UNROUTABLE_LOCATOR = '2001:db8:dead::/48'
+
+      # One of the three srv6_ behaviours (RFC 9252, docs/design/srv6-services.md
+      # pull request 6): `spec`, a VPN spec with `srv6`, by name or whole,
+      # announced again changed. srv6_sid_moves steps the function by `by`
+      # (1), srv6_sid_unroutable puts the SID in `locator`
+      # (UNROUTABLE_LOCATOR), and srv6_tlv_dropped sends the same routes
+      # with no srv6 and `label` (3). The spec announced first is the
+      # caller's, with `announce`; this is the change.
+      def srv6_behaviour(name, block)
+        allowed = { 'srv6_sid_moves' => %w[by], 'srv6_sid_unroutable' => %w[locator], 'srv6_tlv_dropped' => %w[label] }
+        extra = (block.keys & %w[afi safi away drop prefixes by locator label]) - allowed.fetch(name)
+        raise Refused, "behaviour: #{name} takes no #{extra.join(' or ')}" unless extra.empty?
+        raise Refused, "behaviour: #{name} needs a spec, the VPN spec with srv6 it announces again" unless block['spec']
+        spec = begin
+          BGP::Gen::Spec.read(block['spec'])
+        rescue BGP::Gen::SpecError => e
+          raise Refused, "spec: #{e.message}"
+        end
+        srv6 = spec['srv6'] or raise Refused, "behaviour: #{name} needs a spec with srv6"
+        changed = case name
+                  when 'srv6_sid_moves'
+                    spec.merge('srv6' => srv6.merge('function' => srv6['function'] + integer(block, 'by', 1)))
+                  when 'srv6_sid_unroutable'
+                    spec.merge('srv6' => srv6.merge('locator' => block.fetch('locator', UNROUTABLE_LOCATOR).to_s))
+                  else
+                    spec.reject { |k, _| k == 'srv6' }.merge('label' => integer(block, 'label', 3))
+                  end
+        result = spec_feed(block.merge('spec' => changed), targets(block), 'announce', false)
+        publish(FAULT, "behaviour #{name}", :behaviour => name)
+        result.merge(:behaviour => name)
       end
 
       # A ROUTE-REFRESH, RFC 2918, with the RFC 7313 section 3.2 Message

@@ -181,6 +181,28 @@ route key.
 | `unreachability` (81) | prefix from `start`, AFI 1 or 2 by it; `reporters` Reporter TLVs per route, their Identifiers from `reporter` up; `reporter_as`, `reason` and `timestamp` per route | ORIGIN INCOMPLETE unless `attributes` says; no next hop | The prefix alone, with no reporters (draft-tantsura-idr-unreachability-safi-06 section 4.3.2). |
 | `evpn_unreachability` (25, 70) | route type 254 (provisional): as `unreachability`, under `rd`, `vrfs` and `route_target` as VPN, and `ethernet_tag`; `reporters` at most what fits the one-octet Length | as above, with the session's next hop | The key fields with no reporters (draft-tantsura-bess-evpn-unreachability-02 section 4.5.2). |
 
+**`srv6` on a `vpn` spec** (RFC 9252, docs/design/srv6-services.md pull
+request 6) sends the routes over SRv6: a Prefix-SID with one L3 Service
+TLV, one SID Information and one SID Structure on each VRF's routes.
+
+```json
+"srv6": { "locator": "fc00:0:9::/48",
+          "structure": { "block": 32, "node": 16, "function": 16, "argument": 0 },
+          "behavior": "End.DT46", "function": 57344, "transposition": true }
+```
+
+Each VRF's SID is the locator with `function` plus the VRF's number, so
+each VRF is an attribute set of its own. Transposed, the default and
+section 4's RECOMMENDED form, the function goes at the top of the label
+field and out of the SID, as FRR 10.7.1 sends it; otherwise the label is
+3 and the SID whole (section 5.1). `srv6` sets the label, so a spec
+giving `label` too is refused. Only the locator is required; the rest
+default as shown. `expected` gives each route `srv6`, the SID whole, its
+behaviour and whether it was transposed. The next hop is whatever
+`attributes` or the session give: RFC 9252 section 5.1 wants an IPv6 one.
+bgp4r-sim's three `srv6_` behaviours announce such a spec again changed:
+another function, a locator nothing routes, or no TLV.
+
 BGP-LS is the one family where a generator means a graph rather than a
 range. It is also where generation is most useful: a router can be fed
 a large IGP topology that does not exist.

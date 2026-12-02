@@ -1703,4 +1703,68 @@ class BGP_Sim_Injector_Test < Test::Unit::TestCase
     assert_equal(BGP::Sim::Injector::PLAN_KEYS, t[:plan])
   end
 
+
+  # ---- SRv6, docs/design/srv6-services.md pull request 6 -------------
+
+  SRV6_SPEC = { 'family' => 'vpn', 'start' => '10.9.0.0/24', 'count' => 2, 'rd' => '65000:1',
+                'route_target' => '65000:100', 'srv6' => { 'locator' => 'fc00:0:9::/48' },
+                'attributes' => { 'next_hop' => 'fc00:0:9::1' } }.freeze
+
+  # [prefix, label, SID whole] of every route peer was sent, or the label
+  # alone for one with no SRv6 L3 Service TLV.
+  def srv6_sent
+    peer.updates.flat_map do |u|
+      pa = BGP::Update.new(u.encode(BGP::Update::Info.new(true)).is_packed, BGP::Update::Info.new(true)).path_attribute
+      tlv = pa.has?(BGP::Prefix_sid) && pa[BGP::Prefix_sid].srv6_l3_service
+      pa[BGP::Mp_reach].nlris.collect do |n|
+        h = n.to_hash
+        [h[:prefix], h[:label], tlv ? tlv.sid_information.sid_with(h[:label]) : nil]
+      end
+    end
+  end
+
+  def test_announce_sends_a_spec_with_srv6
+    injector.act('announce', { 'spec' => SRV6_SPEC }, false)
+    assert_equal([['10.9.0.0/24', 0xe0000, 'fc00:0:9:e000::'], ['10.9.1.0/24', 0xe0000, 'fc00:0:9:e000::']], srv6_sent)
+  end
+
+  # RFC 9252 section 5: the receiver re-encapsulates to the new SID.
+  def test_srv6_sid_moves_steps_the_function
+    r = injector.act('behaviour', 'name' => 'srv6_sid_moves', 'spec' => SRV6_SPEC, 'by' => 2)
+    assert_equal('srv6_sid_moves', r[:behaviour])
+    assert_equal([['10.9.0.0/24', 0xe0020, 'fc00:0:9:e002::'], ['10.9.1.0/24', 0xe0020, 'fc00:0:9:e002::']], srv6_sent)
+  end
+
+  # Section 5: a SID outside any routed locator, ineligible until it
+  # resolves. Documentation space by default, RFC 3849.
+  def test_srv6_sid_unroutable_moves_the_locator
+    injector.act('behaviour', 'name' => 'srv6_sid_unroutable', 'spec' => SRV6_SPEC)
+    assert_equal(['2001:db8:dead:e000::'], srv6_sent.collect(&:last).uniq)
+    injector.act('behaviour', 'name' => 'srv6_sid_unroutable', 'spec' => SRV6_SPEC, 'locator' => 'fc00:99::/48')
+    assert_equal('fc00:99:0:e000::', srv6_sent.last.last)
+  end
+
+  # Section 3.2.1: the same routes with no TLV, label 3 by default.
+  def test_srv6_tlv_dropped_sends_the_routes_without_it
+    injector.act('behaviour', 'name' => 'srv6_tlv_dropped', 'spec' => SRV6_SPEC, 'label' => 24_000)
+    assert_equal([['10.9.0.0/24', 24_000, nil], ['10.9.1.0/24', 24_000, nil]], srv6_sent)
+  end
+
+  def test_what_the_srv6_behaviours_refuse
+    inj = injector
+    e = assert_raise(BGP::Sim::Injector::Refused) { inj.act('behaviour', 'name' => 'srv6_sid_moves') }
+    assert_match(/srv6_sid_moves needs a spec/, e.message)
+    e = assert_raise(BGP::Sim::Injector::Refused) do
+      inj.act('behaviour', 'name' => 'srv6_sid_moves', 'spec' => SRV6_SPEC.reject { |k, _| k == 'srv6' }.merge('label' => 1))
+    end
+    assert_match(/needs a spec with srv6/, e.message)
+    e = assert_raise(BGP::Sim::Injector::Refused) { inj.act('behaviour', 'name' => 'srv6_sid_moves', 'spec' => SRV6_SPEC, 'label' => 3) }
+    assert_match(/srv6_sid_moves takes no label/, e.message)
+    e = assert_raise(BGP::Sim::Injector::Refused) { inj.act('behaviour', 'name' => 'srv6_tlv_dropped', 'spec' => SRV6_SPEC, 'by' => 1) }
+    assert_match(/srv6_tlv_dropped takes no by/, e.message)
+    e = assert_raise(BGP::Sim::Injector::Refused) { inj.act('behaviour', 'name' => 'srv6_sid_moves', 'spec' => { 'family' => 'vpn' }) }
+    assert_match(/\Aspec: /, e.message)
+    e = assert_raise(BGP::Sim::Injector::Refused) { inj.act('behaviour', 'name' => 'borr_without_eorr', 'spec' => SRV6_SPEC) }
+    assert_match(/borr_without_eorr takes no spec/, e.message)
+  end
 end

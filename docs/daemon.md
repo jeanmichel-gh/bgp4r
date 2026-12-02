@@ -2692,7 +2692,7 @@ Actions, as `action => [path, body keys]`, which is the table
 | `session.start` | `/api/session/start` | `peer` |
 | `session.flap` | `/api/session/flap` | `peer`, `count`, `interval` |
 | `refresh` | `/api/refresh` | `peer`, `afi`, `safi`, `subtype` |
-| `behaviour` | `/api/behaviour` | `peer`, `name` from `BGP::Fault::BEHAVIOURS`, `afi`, `safi`; for a `gr_` or `llgr_` one `away` and `drop`; and for `llgr_no_llgr_route` `prefixes` |
+| `behaviour` | `/api/behaviour` | `peer`, `name` from `BGP::Fault::BEHAVIOURS`, `afi`, `safi`; for a `gr_` or `llgr_` one `away` and `drop`; for `llgr_no_llgr_route` `prefixes`; and for an `srv6_` one `spec`, a VPN spec with `srv6`, with `by` for `srv6_sid_moves`, `locator` for `srv6_sid_unroutable` and `label` for `srv6_tlv_dropped` |
 
 The first ten are routescope's `Drivers::Sim::ACTIONS`. `behaviour` is
 newer, from `docs/design/bgp-operations.md`, and routescope does not
@@ -2702,6 +2702,18 @@ An `srv6_` case (`BGP::Fault::SRV6`, docs/design/srv6-services.md) is a
 VPN route carrying a faulty Prefix-SID: it takes one prefix and a
 `next_hop`, the session's own address unless given, and no `afi` or
 `safi`.
+
+**An `srv6_` behaviour announces a VPN spec with `srv6` again,
+changed** (RFC 9252; docs/design/srv6-services.md pull request 6), and
+the receiver's answer is what is tested. `srv6_sid_moves` steps the
+function by `by` (1), so the SID moves and the receiver should
+re-encapsulate (section 5); `srv6_sid_unroutable` puts the SID in
+`locator`, by default `2001:db8:dead::/48`, documentation space no lab
+routes, so the route should be ineligible until it resolves (section 5);
+`srv6_tlv_dropped` sends the same routes with no SRv6 L3 Service TLV and
+`label` (3), so the receiver moves them to MPLS or finds them unusable.
+The spec announced first is the caller's, with `announce`. Each runs
+inline and answers the feed's record, as `announce` does.
 
 **A `gr_` behaviour makes the sim the speaker that restarts** (RFC 4724
 section 4.2, RFC 8538). The sim's peer must list a GR capability of its

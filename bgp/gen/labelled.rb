@@ -52,11 +52,12 @@ module BGP
       COMPATIBILITY = '800000'
 
       def initialize(spec, sender = nil)
-        unless spec['label']
+        # A VPN spec with srv6 has its label from the SID (bgp/gen/vpn.rb).
+        unless spec['label'] || spec['srv6']
           raise SpecError, 'a labelled spec needs a label, a value or a pattern from 0 to ' \
                            "#{LABEL_MAX} (RFC 3032 section 2.1)"
         end
-        @label = Vary.compile(spec['label'], 'label', :int, max: LABEL_MAX, seed: spec['seed'])
+        @label = spec['label'] && Vary.compile(spec['label'], 'label', :int, max: LABEL_MAX, seed: spec['seed'])
         super
       end
 

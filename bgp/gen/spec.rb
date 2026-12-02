@@ -22,6 +22,8 @@
 
 require 'bgp4r'
 
+require 'bgp/srv6'
+
 module BGP
   class Gen
     # A spec bgp4r cannot read: an unknown key, a family with no
@@ -60,7 +62,7 @@ module BGP
                 origin_as prefix_length default source_as
                 topology columns protocol_id identifier autonomous_system prefixes prefix_start
                 node_name igp_metric admin_group max_bandwidth srlg prefix_metric
-                reporters reporter reporter_as reason timestamp
+                reporters reporter reporter_as reason timestamp srv6
                 seed group attributes].freeze
 
       # The keys that belong to some families only, and which. A spec
@@ -91,7 +93,7 @@ module BGP
                       'igp_metric' => LS, 'admin_group' => LS, 'max_bandwidth' => LS,
                       'srlg' => LS, 'prefix_metric' => LS,
                       'reporters' => UNREACH, 'reporter' => UNREACH, 'reporter_as' => UNREACH,
-                      'reason' => UNREACH, 'timestamp' => UNREACH }.freeze
+                      'reason' => UNREACH, 'timestamp' => UNREACH, 'srv6' => %w[vpn] }.freeze
 
       # draft-tantsura-idr-unreachability-safi-06 sections 3.4 and 3.5:
       # a 4-octet Reporter AS, a 2-octet Reason Code, an 8-octet
@@ -256,8 +258,58 @@ module BGP
           d.at((out['vrfs'] || 1) - 1)
           out[k] = s[k]
         end
+        out['srv6'] = srv6(s['srv6']) if s.key?('srv6')
         out['attributes'] = attributes(s.fetch('attributes', {}), out['seed'])
         out.reject { |_, v| v.nil? }
+      end
+
+      # RFC 9252 on a VPN spec, docs/design/srv6-services.md pull request
+      # 6: a locator and its structure, the behaviour, the first VRF's
+      # function, stepped once per VRF, and whether the function travels
+      # in the label (section 4) or the SID goes whole with label 3:
+      #
+      #   srv6: { locator: fc00:0:9::/48,
+      #           structure: { block: 32, node: 16, function: 16, argument: 0 },
+      #           behavior: End.DT46, function: 0xe000, transposition: true }
+      #
+      # Types and widths are checked and nothing else, as for every key:
+      # a structure past 128 bits or a function past its length is a
+      # route section 7 makes ineligible, and a test may want to send it.
+      SRV6_KEYS = %w[locator structure behavior function transposition].freeze
+      STRUCTURE_KEYS = %w[block node function argument].freeze
+
+      def srv6(v)
+        raise SpecError, "srv6 is a Hash, #{SRV6_KEYS.join(', ')}, not #{v.inspect}" unless v.is_a?(Hash)
+        h = stringify(v, 'srv6')
+        h.each_key do |k|
+          raise SpecError, "srv6: unknown key '#{k}'; it takes #{SRV6_KEYS.join(', ')}" unless SRV6_KEYS.include?(k)
+        end
+        loc = string(h, 'locator', true, 'srv6.')
+        ip = begin
+          IPAddr.new(loc)
+        rescue IPAddr::Error => e
+          raise SpecError, "srv6.locator #{loc.inspect} is not a prefix: #{e.message}"
+        end
+        raise SpecError, "srv6.locator #{loc} is not IPv6" unless ip.ipv6?
+        st = h.fetch('structure', { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0 })
+        raise SpecError, "srv6.structure is a Hash, #{STRUCTURE_KEYS.join(', ')}" unless st.is_a?(Hash)
+        st = stringify(st, 'srv6.structure')
+        st.each_key do |k|
+          raise SpecError, "srv6.structure: unknown key '#{k}'; it takes #{STRUCTURE_KEYS.join(', ')}" unless STRUCTURE_KEYS.include?(k)
+        end
+        # Each length is one octet in the SID Structure, section 3.2.1.
+        structure = STRUCTURE_KEYS.to_h { |k| [k, integer(st, k, false, 0, 0xff, 'srv6.structure.') || 0] }
+        b = h.fetch('behavior', 'End.DT46')
+        behavior = begin
+          b.is_a?(Integer) ? b : BGP::Srv6.behavior(b.to_s)
+        rescue ArgumentError => e
+          raise SpecError, "srv6.behavior: #{e.message}"
+        end
+        raise SpecError, "srv6.behavior #{behavior} is not two octets (section 3.1)" unless (0..0xffff).cover?(behavior)
+        t = h.fetch('transposition', true)
+        raise SpecError, "srv6.transposition is true or false, not #{t.inspect}" unless [true, false].include?(t)
+        { 'locator' => "#{ip}/#{ip.prefix}", 'structure' => structure, 'behavior' => behavior,
+          'function' => integer(h, 'function', false, 0, 2**128 - 1, 'srv6.') || 0xe000, 'transposition' => t }
       end
 
       # The compiled patterns of a spec `read` answered: 'path_id' and
