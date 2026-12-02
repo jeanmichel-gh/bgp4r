@@ -67,6 +67,12 @@ module BGP
 
       Want = Struct.new(:vpn_route, :hop, :stack, :argv)
 
+      # How a route to an SRv6 SID is encapsulated: H.Encaps, an SRH
+      # holding the one SID (RFC 8986 section 5.1), FRR's default
+      # (docs/design/srv6-services.md, question 5). `srv6: encap` choosing
+      # H.Encaps.Red comes with the srv6: block, pull request 4.
+      SRV6_MODE = 'encap'
+
       # One VPN route this PE sends: section 4.3.2, its own address as
       # next hop (added by the exporter), the VRF's RD, label and Export
       # Targets.
@@ -243,26 +249,48 @@ module BGP
       end
 
       # [{ prefix => Want }, rows] for one VRF.
+      #
+      # A route carrying a valid SRv6 L3 Service TLV goes over SRv6, to
+      # its SID, whatever its next hop is configured for: RFC 9252 section
+      # 5 has the ingress PE "use the SRv6 Service SID" and check that it
+      # resolves, and docs/design/srv6-services.md, Receiving 4, makes the
+      # transport per route. Its next hop is not resolved: the SID is
+      # what the packet goes to. A route without one is as before.
       def wanted(v, winners, hop)
+        sid_hops = {}
+        sid_hop = ->(s) { s.ok? ? (sid_hops[s.sid] ||= @transport.resolve_sid(s.sid)) : VpnTransport::Hop.new('srv6', nil, nil, nil, s.invalid) }
+        by_route = {}.compare_by_identity
+        srv6_out = lambda do |r|
+          s = (vr = by_route[r]) && vr.srv6
+          next nil unless s
+          next :srv6_sid_invalid unless s.ok?
+          sid_hop.call(s).ok? ? nil : :srv6_sid_unreachable
+        end
         decisions = [false, true].to_h do |v6|
-          [v6, Decision.new(local_as: @local_as, router_id: @router_id,
-                            resolver: ->(nh) { hop.call(nh, v6).ok? ? 0 : nil })]
+          [v6, Decision.new(local_as: @local_as, router_id: @router_id, ineligible: srv6_out,
+                            resolver: ->(nh, r) { ((vr = by_route[r]) && vr.srv6) || hop.call(nh, v6).ok? ? 0 : nil })]
         end
         want = {}
         rows = []
         chosen_routes = {}
         winners.select { |w| v.imports?(w.route_targets) }.group_by(&:prefix).each do |prefix, list|
           v6 = prefix.include?(':')
+          list.each { |w| by_route[w.route] = w }
           result = decisions[v6].best(list.collect(&:route))
           chosen = result.best && list.find { |w| w.route.equal?(result.best) }
           w = chosen || list.first
-          h = hop.call(w.route.next_hop, v6)
+          s = w.srv6
+          h = s ? sid_hop.call(s) : hop.call(w.route.next_hop, v6)
           row = { 'vrf' => v.name, 'prefix' => prefix, 'rd' => w.rd, 'peer' => w.peer.address,
                   'next_hop' => w.route.next_hop, 'vpn_labels' => w.labels, 'transport' => h.transport,
                   'transport_labels' => h.labels, 'gateway' => h.gateway, 'dev' => h.dev,
                   'gateway_from' => h.gateway_from,
                   'candidates' => list.size, 'installed' => false, 'error' => nil }
-          if chosen
+          row.merge!('sid' => s.sid, 'mode' => SRV6_MODE) if s
+          if chosen && s
+            want[prefix] = Want.new(w, h, [], @fib.seg6_install_argv(v.name, prefix, s.sid, h, SRV6_MODE))
+            chosen_routes[prefix] = Installed.new(prefix, w.route, nil, VrfCeTable.soo_of(w.route))
+          elsif chosen
             stack = Array(h.labels) + w.labels
             want[prefix] = Want.new(w, h, stack, @fib.install_argv(v.name, prefix, stack, h))
             chosen_routes[prefix] = Installed.new(prefix, w.route, nil, VrfCeTable.soo_of(w.route))

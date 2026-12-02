@@ -34,7 +34,7 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
   # bgp4rd installs, by VRF. Any command can be told to fail.
   class Kernel
     attr_reader :sent, :routes, :labels
-    attr_accessor :devices, :next_hops, :refuse, :connected, :connected6, :arp, :neighbors6
+    attr_accessor :devices, :next_hops, :refuse, :connected, :connected6, :arp, :neighbors6, :sids
 
     def initialize
       @sent = []
@@ -52,6 +52,9 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
       @connected6 = { 'A' => [], 'B' => [] }
       @arp = { %w[10.0.12.2 eth2] => 'aa:c1:ab:f2:d6:83' }
       @neighbors6 = { 'eth2' => [] }
+      # SRv6, pull request 3 of docs/design/srv6-services.md: the route
+      # `ip -j -6 route get fibmatch SID` matches, by SID.
+      @sids = { 'fc00:0:2:e000::' => '[{"dst":"fc00:0:2::/48","gateway":"fc00:12::2","dev":"eth2","flags":[]}]' }
     end
 
     def call(argv)
@@ -62,6 +65,8 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
       in ['-j', '-d', 'link', 'show', 'dev', name]
         t = @devices[name] or return result(argv, 1, "Device \"#{name}\" does not exist.\n")
         result(argv, 0, JSON.generate([{ 'ifname' => name, 'linkinfo' => { 'info_kind' => 'vrf', 'info_data' => { 'table' => t } } }]))
+      in ['-j', '-6', 'route', 'get', 'fibmatch', sid]
+        @sids[sid] ? result(argv, 0, @sids[sid]) : result(argv, 2, "RTNETLINK answers: Network is unreachable\n")
       in ['-j', 'route', 'get', nh]
         @next_hops[nh] ? result(argv, 0, @next_hops[nh]) : result(argv, 2, "RTNETLINK answers: Network is unreachable\n")
       in ['-j', 'link', 'show', 'dev', dev]
@@ -125,6 +130,17 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
         row = { 'dst' => dst, 'dev' => at.call('dev') || 'eth3', 'flags' => [] }
         row['encap'] = { 'encap_type' => 'mpls', 'dst' => at.call('mpls') } if at.call('mpls')
         row['gateway'] = at.call('via') if at.call('via')
+        # An SRv6 route, as kernel 7.0 reads it back: its IPv4 route's
+        # IPv6 gateway under "via", not "gateway" (measured).
+        if at.call('encap') == 'seg6'
+          row['encap'] = { 'encap_type' => 'seg6', 'mode' => at.call('mode'), 'segs' => [at.call('segs')] }
+          row.delete('gateway')
+          if at.call('via') == 'inet6'
+            row['via'] = { 'family' => 'inet6', 'host' => at.call('inet6') }
+          elsif at.call('via')
+            row['gateway'] = at.call('via')
+          end
+        end
         row
       end
     end
@@ -543,5 +559,111 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
     announce('10.255.0.3', [65000, 1], '192.168.3.0/30', 24001, [65000, 100])
     v = l3vpn.start.vrf_rows.first
     assert_equal(['A', 100, ['65000:100'], 'ok', 2, 2], v.values_at('name', 'table', 'import', 'device', 'routes', 'installed'))
+  end
+
+  # --- SRv6, docs/design/srv6-services.md pull request 3 ---------------
+
+  # pe2's VPN route over SRv6: its IPv6 next hop (RFC 9252 section 5.1),
+  # its End.DT46 SID of locator fc00:0:2::/48 with function 0xe000
+  # transposed into the label (section 4), and label_bits what the label
+  # field carries.
+  def announce_srv6(prefix, rd: [65000, 2], rt: [65000, 100], from: '10.255.0.3', nh: 'fc00:0:2::1',
+                    sid: 'fc00:0:2::', label: 0xe0000, structure: [32, 16, 16, 0, 16, 48], local_pref: 100)
+    psid = BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(
+      BGP::Prefix_sid::Srv6_sid_information.new(sid, 'End.DT46', BGP::Prefix_sid::Srv6_sid_structure.new(*structure))))
+    afi = prefix.include?(':') ? 2 : 1
+    pa = BGP::Path_attribute.new(
+      BGP::Origin.new(0), BGP::As_path.new, BGP::Local_pref.new(local_pref),
+      BGP::Mp_reach.new(:afi => afi, :safi => 128, :nexthop => [nh], :nlris => [{ :prefix => prefix, :rd => rd, :label => label }]),
+      BGP::Extended_communities.new(BGP::Route_target.new(*rt)), psid)
+    u = BGP::Update.new(BGP::Update.new(pa).encode)
+    @table.apply(from, BGP::Rib::PeerAdapter.vpn_operations(u, peer(from)))
+  end
+
+  # The route goes to the SID, through the kernel's route to pe2's
+  # locator, whatever the next hop is: an IPv6 next hop has no MPLS
+  # transport here (test_an_ipv6_next_hop_is_unreachable) and is not
+  # what the packet is sent to.
+  def test_an_srv6_route_is_encapsulated_to_its_sid
+    announce_srv6('192.168.2.0/24')
+    announce_srv6('2001:db8:2::/64')
+    l = l3vpn.start
+    assert_equal({ '192.168.2.0/24' => 'encap seg6 mode encap segs fc00:0:2:e000:: via inet6 fc00:12::2 dev eth2 proto bgp',
+                   '2001:db8:2::/64' => 'encap seg6 mode encap segs fc00:0:2:e000:: via fc00:12::2 dev eth2 proto bgp' },
+                 @kernel.routes['A'])
+    r = l.rows('A').first
+    assert_equal(['srv6', 'fc00:0:2:e000::', 'encap', [], 'fc00:12::2', 'eth2', 'fc00:0:2::1', true, nil],
+                 r.values_at('transport', 'sid', 'mode', 'transport_labels', 'gateway', 'dev', 'next_hop', 'installed', 'error'))
+  end
+
+  # The kernel's route is read back and compared, so a sync with nothing
+  # changed sends nothing, and one removed by hand is put back.
+  def test_an_srv6_route_reads_back_as_itself
+    announce_srv6('192.168.2.0/24')
+    l = l3vpn.start
+    @kernel.sent.clear
+    l.sync!
+    assert_equal([], @kernel.sent.grep(/replace/), 'the read back matches what was sent')
+    @kernel.routes['A'].delete('192.168.2.0/24')
+    l.sync!
+    assert_equal(['192.168.2.0/24'], @kernel.routes['A'].keys)
+  end
+
+  # RFC 9252 section 5, the resolvability check: a SID with no route is
+  # not installed, and goes in when the route to it appears.
+  def test_a_sid_with_no_route_is_not_installed
+    @kernel.sids.clear
+    announce_srv6('192.168.2.0/24')
+    l = l3vpn.start
+    assert_equal({}, @kernel.routes['A'])
+    r = l.rows('A').first
+    assert_equal(['srv6', false, 'fc00:0:2:e000::'], r.values_at('transport', 'installed', 'sid'))
+    assert_match(/\Ano route to SID fc00:0:2:e000::/, r['error'])
+    @kernel.sids['fc00:0:2:e000::'] = '[{"dst":"fc00:0:2::/48","gateway":"fc00:12::2","dev":"eth2","flags":[]}]'
+    l.sync!
+    assert_equal(['192.168.2.0/24'], @kernel.routes['A'].keys)
+  end
+
+  # Question 3 of the spec: a default route does not make a SID resolvable.
+  def test_a_sid_behind_only_the_default_route_is_not_installed
+    @kernel.sids['fc00:0:2:e000::'] = '[{"dst":"default","gateway":"fc00:12::2","dev":"eth2","flags":[]}]'
+    announce_srv6('192.168.2.0/24')
+    l = l3vpn.start
+    assert_equal({}, @kernel.routes['A'])
+    assert_equal('SID fc00:0:2:e000:: is reached only by the default route', l.rows('A').first['error'])
+  end
+
+  # Two RDs bring one prefix: the SRv6 path's SID does not resolve, so it
+  # is out of the comparison (srv6_sid_unreachable), and the MPLS path
+  # wins with the lower LOCAL_PREF. Then the SID resolves, and the SRv6
+  # path wins on LOCAL_PREF.
+  def test_an_unreachable_sid_loses_to_an_mpls_path_until_it_resolves
+    @kernel.sids.clear
+    announce_srv6('192.168.2.0/24', rd: [65000, 2], local_pref: 200)
+    announce('10.255.0.4', [65000, 4], '192.168.2.0/24', 24004, [65000, 100])
+    l = l3vpn.start
+    assert_equal('encap mpls 17004/24004 via 10.0.12.2 dev eth2 proto bgp', @kernel.routes['A']['192.168.2.0/24'])
+    assert_equal(['mpls', 2, '65000:4'], l.rows('A').first.values_at('transport', 'candidates', 'rd'))
+    @kernel.sids['fc00:0:2:e000::'] = '[{"dst":"fc00:0:2::/48","gateway":"fc00:12::2","dev":"eth2","flags":[]}]'
+    l.sync!
+    assert_match(/\Aencap seg6 mode encap segs fc00:0:2:e000:: /, @kernel.routes['A']['192.168.2.0/24'])
+    assert_equal(['srv6', '65000:2'], l.rows('A').first.values_at('transport', 'rd'))
+  end
+
+  # Section 7: a SID that cannot be used never reaches a VRF, since the
+  # VPN table sets the path aside before choosing a winner.
+  def test_an_unusable_sid_is_not_imported
+    announce_srv6('192.168.2.0/24', structure: [32, 16, 24, 0, 21, 48])
+    l = l3vpn.start
+    assert_equal({}, @kernel.routes['A'])
+    assert_equal([], l.rows('A'))
+  end
+
+  # Not transposed: label 3, Implicit NULL (section 5.1), and the SID
+  # whole in the TLV.
+  def test_a_whole_sid_is_used_as_sent
+    announce_srv6('192.168.2.0/24', sid: 'fc00:0:2:e000::', label: 3, structure: [32, 16, 16, 0, 0, 0])
+    l3vpn.start
+    assert_match(/segs fc00:0:2:e000:: via inet6 fc00:12::2 /, @kernel.routes['A']['192.168.2.0/24'])
   end
 end

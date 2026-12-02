@@ -61,6 +61,11 @@ module BGP
       # local_as, router_id, cluster_id: ours, for the decision process.
       def initialize(local_as:, router_id:, cluster_id: nil)
         @decision = Decision.new(local_as: local_as, router_id: router_id, cluster_id: cluster_id)
+        # RFC 9252 section 7: a VPN route whose SRv6 SID cannot be used is
+        # out of best path selection. The decision sees Routes, so decide
+        # says which VpnRoute each one is.
+        @by_route = {}.compare_by_identity
+        @decision.ineligible = ->(r) { (v = @by_route[r]) && v.srv6 && !v.srv6.ok? ? :srv6_sid_invalid : nil }
         @lock = Mutex.new
         @in = {}   # peer address => { [rd, prefix, path_id] => Entry }
         @best = {} # [rd, prefix] => Decision::Result
@@ -273,14 +278,20 @@ module BGP
       # peer's route to it. Called with the lock held.
       def decide(key)
         rd, prefix = key
-        candidates = @in.values.flat_map { |h|
+        vpn_routes = @in.values.flat_map { |h|
           h.values.select { |e| e.vpn_route.rd == rd && e.vpn_route.prefix == prefix }
-        }.collect { |e| e.vpn_route.route }
+        }.collect(&:vpn_route)
+        candidates = vpn_routes.collect(&:route)
         if candidates.empty?
           @best.delete(key)
           @winner.delete(key)
         else
-          result = @decision.best(candidates)
+          vpn_routes.each { |v| @by_route[v.route] = v }
+          result = begin
+            @decision.best(candidates)
+          ensure
+            @by_route.clear
+          end
           @best[key] = result
           winner = result.best && @in.values.flat_map(&:values).find { |e| e.vpn_route.route.equal?(result.best) }
           winner ? @winner[key] = winner.vpn_route : @winner.delete(key)
@@ -305,6 +316,9 @@ module BGP
           'since' => e.since.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ') }.tap do |h|
           h['stale'] = e.stale if e.stale
           h['llgr_stale'] = true if Llgr.stale?(r.path_attribute)
+          # docs/design/srv6-services.md, "The API and CLI": only on a
+          # route with an SRv6 L3 Service TLV.
+          h['srv6'] = v.srv6.to_h if v.srv6
         end
       end
 

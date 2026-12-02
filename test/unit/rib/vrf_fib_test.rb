@@ -90,6 +90,35 @@ class TestBgpRibVrfFib < Test::Unit::TestCase
                  BGP::Rib::VrfFib.kernel_signature({ 'dst' => '192.168.2.0/24', 'encap' => { 'encap_type' => 'mpls', 'dst' => '24001' }, 'dev' => 'gre-pe2' }))
   end
 
+  # SRv6, docs/design/srv6-services.md pull request 3: each form taken by
+  # the kernel and read back, iproute2 6.19, kernel 7.0, 2026-12-01. An
+  # IPv4 route's IPv6 gateway is `via inet6` and reads back under "via".
+  def test_an_srv6_route_and_how_it_reads_back
+    hop = Hop.new('srv6', [], 'fc00:12::2', 'ab', nil)
+    v4 = @fib.seg6_install_argv('A', '192.168.2.0/24', 'fc00:0:2:e000::', hop)
+    assert_equal('ip route replace vrf A 192.168.2.0/24 encap seg6 mode encap segs fc00:0:2:e000:: via inet6 fc00:12::2 dev ab proto bgp',
+                 v4.join(' '))
+    v6 = @fib.seg6_install_argv('A', '2001:db8:2::/64', 'fc00:0:2:e000::', hop)
+    assert_equal('ip route replace vrf A 2001:db8:2::/64 encap seg6 mode encap segs fc00:0:2:e000:: via fc00:12::2 dev ab proto bgp',
+                 v6.join(' '))
+    red = @fib.seg6_install_argv('A', '192.168.3.0/24', 'fc00:0:2:e000::', Hop.new('srv6', [], nil, 'ab', nil), 'encap.red')
+    assert_equal('ip route replace vrf A 192.168.3.0/24 encap seg6 mode encap.red segs fc00:0:2:e000:: dev ab proto bgp',
+                 red.join(' '))
+    read4 = { 'dst' => '192.168.2.0/24', 'encap' => { 'encap_type' => 'seg6', 'mode' => 'encap', 'segs' => ['fc00:0:2:e000::'] },
+              'via' => { 'family' => 'inet6', 'host' => 'fc00:12::2' }, 'dev' => 'ab', 'flags' => [] }
+    read6 = { 'dst' => '2001:db8:2::/64', 'encap' => { 'encap_type' => 'seg6', 'mode' => 'encap', 'segs' => ['fc00:0:2:e000::'] },
+              'gateway' => 'fc00:12::2', 'dev' => 'ab', 'metric' => 1024, 'flags' => [], 'pref' => 'medium' }
+    readred = { 'dst' => '192.168.3.0/24', 'encap' => { 'encap_type' => 'seg6', 'mode' => 'encap.red', 'segs' => ['fc00:0:2:e000::'] },
+                'dev' => 'ab', 'scope' => 'link', 'flags' => [] }
+    assert_equal(['seg6 encap fc00:0:2:e000::', 'fc00:12::2', 'ab'], BGP::Rib::VrfFib.signature(v4))
+    assert(BGP::Rib::VrfFib.same?(v4, BGP::Rib::VrfFib.kernel_signature(read4)))
+    assert(BGP::Rib::VrfFib.same?(v6, BGP::Rib::VrfFib.kernel_signature(read6)))
+    assert(BGP::Rib::VrfFib.same?(red, BGP::Rib::VrfFib.kernel_signature(readred)))
+    assert(!BGP::Rib::VrfFib.same?(v4, BGP::Rib::VrfFib.kernel_signature(readred)), 'another mode and gateway')
+    moved = read4.merge('encap' => read4['encap'].merge('segs' => ['fc00:0:2:e001::']))
+    assert(!BGP::Rib::VrfFib.same?(v4, BGP::Rib::VrfFib.kernel_signature(moved)), 'another SID')
+  end
+
   # Pull request 7: a CE's route, its gateway alone; the kernel names the
   # device, which is then not compared.
   def test_a_ce_route_and_how_it_reads_back

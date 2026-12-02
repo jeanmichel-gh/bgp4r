@@ -277,4 +277,59 @@ class TestBgpRibVpnTable < Test::Unit::TestCase
     assert_equal([0, 0], @t.llgr_stale('10.255.0.9', 1))
   end
 
+
+  # --- SRv6, docs/design/srv6-services.md pull request 3 ---------------
+
+  # An SRv6 L3 Service TLV whose SID Structure transposes function bits
+  # of fc00:0:2::/48 into the label; transposition_length 21 is section
+  # 7's "more than 20", which makes the path ineligible.
+  def srv6_attr(transposition_length: 16, behavior: 'End.DT46')
+    BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(
+      BGP::Prefix_sid::Srv6_sid_information.new('fc00:0:2::', behavior,
+        BGP::Prefix_sid::Srv6_sid_structure.new(32, 16, 24, 0, transposition_length, 48))))
+  end
+
+  def test_an_srv6_route_shows_its_service
+    @t.apply('10.255.0.3', vpn('10.255.0.3', [65000, 1], '192.168.2.0/24', 0xe0000, attrs: [srv6_attr]))
+    r = @t.rows.first
+    assert_equal({ 'sid' => 'fc00:0:2:e000::', 'behavior' => 'End.DT46',
+                   'structure' => { 'block' => 32, 'node' => 16, 'function' => 24, 'argument' => 0,
+                                    'transposition_length' => 16, 'transposition_offset' => 48 },
+                   'transposed' => true }, r['srv6'])
+    assert_equal([true, 'only_route'], r.values_at('best', 'reason'))
+    assert_equal(1, @t.winners.size)
+  end
+
+  def test_a_route_with_no_srv6_tlv_has_no_srv6_key
+    @t.apply('10.255.0.3', vpn('10.255.0.3', [65000, 1], '192.168.2.0/24', 24001))
+    assert(!@t.rows.first.key?('srv6'))
+  end
+
+  # RFC 9252 section 7: well formed, not usable, so out of best path
+  # selection, and another path to the same [RD, prefix] wins.
+  def test_an_unusable_sid_makes_the_path_ineligible
+    @t.apply('10.255.0.3', vpn('10.255.0.3', [65000, 1], '192.168.2.0/24', 0xe0000,
+                               local_pref: 200, attrs: [srv6_attr(transposition_length: 21)]))
+    r = @t.rows.first
+    assert_equal([false, 'srv6_sid_invalid'], r.values_at('best', 'reason'))
+    assert_match(/Transposition Length of 21/, r['srv6']['invalid'])
+    assert_equal([], @t.winners, 'nothing for a VRF to import')
+    @t.apply('10.255.0.4', vpn('10.255.0.4', [65000, 1], '192.168.2.0/24', 24001, local_pref: 100))
+    assert_equal(['10.255.0.4'], @t.winners.collect { |w| w.peer.address },
+                 'the lower LOCAL_PREF wins: the other path is not in the comparison')
+    assert_equal('srv6_sid_invalid', @t.rows.find { |x| x['peer'] == '10.255.0.3' }['reason'])
+  end
+
+  # RFC 7606 section 2, which RFC 9252 section 7 names for a malformed
+  # Service TLV: the route is withdrawn, as though it had been listed in
+  # MP_UNREACH_NLRI.
+  def test_a_malformed_srv6_tlv_withdraws_the_route
+    @t.apply('10.255.0.3', vpn('10.255.0.3', [65000, 1], '192.168.2.0/24', 24001))
+    assert_equal(1, @t.size)
+    short = BGP::Prefix_sid.new(BGP::Prefix_sid::Tlv.new(5, ['00'].pack('H*') + ['01001400'].pack('H*') + "\0" * 17))
+    ops = vpn('10.255.0.3', [65000, 1], '192.168.2.0/24', 0xe0000, attrs: [short])
+    assert_equal([[:withdraw, '65000:1', '192.168.2.0/24', nil]], ops)
+    @t.apply('10.255.0.3', ops)
+    assert_equal(0, @t.size)
+  end
 end

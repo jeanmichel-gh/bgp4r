@@ -117,6 +117,8 @@ module BGP
         :cluster_list_length => 'longer CLUSTER_LIST',
         :peer_address        => 'higher peer address',
         :path_id             => 'higher Path Identifier',
+        :srv6_sid_invalid    => 'its SRv6 SID cannot be used (RFC 9252 section 7)',
+        :srv6_sid_unreachable => 'its SRv6 SID does not resolve (RFC 9252 section 5)',
         :next_hop_unreachable => 'the next hop cannot be resolved',
         :as_loop             => 'our own AS is in the AS_PATH',
         :originator_id_loop  => 'the ORIGINATOR_ID is our own router ID',

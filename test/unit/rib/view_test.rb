@@ -166,8 +166,21 @@ class TestBgpRibView < Test::Unit::TestCase
     :path_id => {
       :winner => [:I1, { :local_pref => 100, :path_id => 1 }],
       :loser  => [:I1, { :local_pref => 100, :path_id => 2 }] },
-    # The five of Decision::INELIGIBLE, each set aside before any
+    # The seven of Decision::INELIGIBLE, each set aside before any
     # comparison, so each loser is paired with a plain winner.
+    #
+    # The two SRv6 ones are filed by the VPN table and the VRFs, whose
+    # routes carry a SID, through the decision's ineligible hook; no
+    # unicast route asks for one. So here the hook is handed in directly,
+    # keyed on E2's address, which is all these two need: the words.
+    :srv6_sid_invalid => {
+      :table  => { :ineligible => ->(r) { r.peer.address == '10.0.0.2' ? :srv6_sid_invalid : nil } },
+      :winner => [:E1, {}],
+      :loser  => [:E2, {}] },
+    :srv6_sid_unreachable => {
+      :table  => { :ineligible => ->(r) { r.peer.address == '10.0.0.2' ? :srv6_sid_unreachable : nil } },
+      :winner => [:E1, {}],
+      :loser  => [:E2, {}] },
     :next_hop_unreachable => {
       :winner => [:E1, {}],
       :loser  => [:E2, { :next_hop => nil }] },
@@ -267,7 +280,7 @@ class TestBgpRibView < Test::Unit::TestCase
     expected = BGP::Rib::Decision::STEPS + BGP::Rib::Decision::INELIGIBLE
     assert_equal(expected.sort, LOSSES.keys.sort,
                  'a scenario is missing for a reason the decision process can file')
-    assert_equal(17, expected.size, 'twelve tie breaks and five ineligible reasons')
+    assert_equal(19, expected.size, 'twelve tie breaks and seven ineligible reasons')
   end
 
   def test_every_reason_the_decision_can_file_has_words
@@ -312,14 +325,15 @@ class TestBgpRibView < Test::Unit::TestCase
     # somewhere else in the document cannot be read as one of these two.
     from = doc.index('`lost_at` is one of')
     assert(from, 'the document no longer introduces the list')
-    steps, ineligible = doc[from..].scan(/^```\n([a-z_ \n]+)\n```$/).map { |(b)| b.split }
+    # Digits too: srv6_sid_invalid has one.
+    steps, ineligible = doc[from..].scan(/^```\n([a-z0-9_ \n]+)\n```$/).map { |(b)| b.split }
     assert_equal(12, steps.size, 'the twelve tie breaks')
-    assert_equal(5, ineligible.size, 'the five ineligible reasons')
+    assert_equal(7, ineligible.size, 'the seven ineligible reasons')
     assert_equal(BGP::Rib::Decision::STEPS.map(&:to_s), steps,
                  'the document lists the steps in Decision::STEPS order')
     assert_equal(BGP::Rib::Decision::INELIGIBLE.map(&:to_s), ineligible)
-    assert_match(/one of \*\*eighteen\*\* values/, doc, 'and says how many there are')
-    assert_match(/^And `duplicate`, the eighteenth/, doc)
+    assert_match(/one of \*\*twenty\*\* values/, doc, 'and says how many there are')
+    assert_match(/^And `duplicate`, the twentieth/, doc)
   end
 
   # The step that decided the prefix is on the prefix, which is

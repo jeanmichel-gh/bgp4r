@@ -210,4 +210,66 @@ class BGP_Vpn_Daemon_Functional_Test < Test::Unit::TestCase
     assert_match(/^\*>\s+192\.168\.2\.0\/30\s+10\.255\.0\.3\s+100\s+24001\s+65000:100\s+i$/, out)
     assert_equal(out, shell.execute('show bgp vpnv4').text)
   end
+
+  # --- SRv6, docs/design/srv6-services.md pull request 3 ---------------
+
+  # FRR 10.7.1's VPNv4 UPDATE, captured for pull request 1: 192.168.1.0/24
+  # under RD 65000:1, Route Target 65000:100, End.DT4 from locator
+  # fc00:0:1::/48 with function 1 transposed into the label.
+  FRR_V4 = 'ffffffffffffffffffffffffffffffff00900200000079900e002c000180180000000000000000fd5e000000000000000000000000000100700001030000fde800000001c0a80140010102500200008004040000000040050400000064c010080002fde800000064c028250500220001001e00fc00000000010000000000000000000000001300010006201010001030'
+
+  def srv6_announce(prefix, rd, transposition_length: 16)
+    psid = BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(
+      BGP::Prefix_sid::Srv6_sid_information.new('fc00:0:2::', 'End.DT46',
+        BGP::Prefix_sid::Srv6_sid_structure.new(32, 16, 24, 0, transposition_length, 48))))
+    @peer.send_message(BGP::Update.new(BGP::Path_attribute.new(
+      BGP::Origin.new(0), BGP::As_path.new, BGP::Local_pref.new(100),
+      BGP::Mp_reach.new(:safi => 128, :nexthop => ['fc00:0:2::1'], :nlris => [{ :prefix => prefix, :rd => rd, :label => 0xe0000 }]),
+      BGP::Extended_communities.new(BGP::Route_target.new(65_000, 100)), psid)))
+  end
+
+  # FRR's octets as they arrived, over a real session: the SID comes back
+  # whole in show.vpn, and the VRF that imports the route says it goes
+  # over SRv6 to that SID. With no VRF device on this machine nothing is
+  # installed, as for an MPLS route.
+  def test_frrs_srv6_route_crosses_a_session
+    daemon(['as4_byte', 'mbgp_ipv4_mpls_vpn_unicast'],
+           'vrfs' => [{ 'name' => VRF, 'table' => 4242, 'import' => ['65000:100'] }])
+    peer
+    @peer.send_message([FRR_V4].pack('H*'))
+    wait_for('the SRv6 route') { call('show.vpn')['total'] == 1 }
+    r = rows.first
+    assert_equal(['65000:1', '192.168.1.0/24', 'fd5e::1', [16], true, 'only_route'],
+                 r.values_at('rd', 'prefix', 'next_hop', 'labels', 'best', 'reason'))
+    assert_equal({ 'sid' => 'fc00:0:1:1::', 'behavior' => 'End.DT4', 'transposed' => true,
+                   'structure' => { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0,
+                                    'transposition_length' => 16, 'transposition_offset' => 48 } }, r['srv6'])
+    wait_for('the VRF to import it') { call('show.vrf', 'vrf' => VRF)['total'] == 1 }
+    v = call('show.vrf', 'vrf' => VRF)['rows'].first
+    assert_equal(['srv6', 'fc00:0:1:1::', 'encap', false], v.values_at('transport', 'sid', 'mode', 'installed'))
+  end
+
+  # RFC 9252 section 7, both halves over a session: a SID that cannot be
+  # used is kept and ineligible, and a malformed Service TLV withdraws
+  # the route it came with (RFC 7606 section 2).
+  def test_an_unusable_sid_is_ineligible_and_a_malformed_tlv_withdraws
+    daemon(['as4_byte', 'mbgp_ipv4_mpls_vpn_unicast'])
+    peer
+    srv6_announce('192.168.2.0/24', [65_000, 2], transposition_length: 21)
+    announce({ :prefix => '192.168.3.0/24', :rd => [65_000, 3], :label => 24_003 })
+    wait_for('both routes') { call('show.vpn')['total'] == 2 }
+    bad = rows.find { |x| x['rd'] == '65000:2' }
+    assert_equal([false, 'srv6_sid_invalid'], bad.values_at('best', 'reason'))
+    assert_match(/Transposition Length of 21, more than 20/, bad['srv6']['invalid'])
+    # The route under RD 65000:3 again, now with an SRv6 L3 Service TLV
+    # whose SID Information is 20 octets, section 7's "less than 21".
+    short = BGP::Prefix_sid.new(BGP::Prefix_sid::Tlv.new(5, ['0001001400'].pack('H*') + "\0".b * 19))
+    @peer.send_message(BGP::Update.new(BGP::Path_attribute.new(
+      BGP::Origin.new(0), BGP::As_path.new, BGP::Local_pref.new(100),
+      BGP::Mp_reach.new(:safi => 128, :nexthop => ['10.255.0.3'], :nlris => [{ :prefix => '192.168.3.0/24', :rd => [65_000, 3], :label => 24_003 }]),
+      BGP::Extended_communities.new(BGP::Route_target.new(65_000, 100)), short)))
+    wait_for('the route to be withdrawn') { call('show.vpn')['total'] == 1 }
+    assert_equal(['65000:2'], rows.collect { |x| x['rd'] })
+    assert(@peer.is_established?, 'treat-as-withdraw keeps the session')
+  end
 end
