@@ -157,14 +157,28 @@ module BGP
 
       # The Loc-RIB, one row per prefix, its best path. One page of it;
       # see PAGE_LIMIT.
+      #
+      # A route this daemon originates and sends an srv6 neighbor with a
+      # SID has srv6 too, as a received one does (own_srv6).
       def routes(params = {})
-        page(params) { |prefix| rib_view.routes(prefix) }
+        page(params) { |prefix| rib_view.routes(prefix).collect { |r| own_srv6(r) } }
       end
 
       # Every candidate path per prefix, with the decision. One page of
       # it; see PAGE_LIMIT.
       def rib(params = {})
-        page(params) { |prefix| rib_view.rib(prefix) }
+        page(params) do |prefix|
+          rib_view.rib(prefix).collect { |r| r.merge(:paths => r[:paths].collect { |x| own_srv6(x, r[:prefix]) }) }
+        end
+      end
+
+      # A local row, a route this daemon originates, with the srv6 its
+      # UPDATE to an srv6 neighbor carries (Speaker#originated_srv6); any
+      # other row as it is. docs/design/srv6-services.md, pull request 5.
+      def own_srv6(row, prefix = row[:prefix])
+        return row unless row[:local] && @speaker.respond_to?(:originated_srv6)
+        s = @speaker.originated_srv6(prefix)
+        s ? row.merge(:srv6 => s) : row
       end
 
       # One peer's Adj-RIB-In, as received, one page of it.

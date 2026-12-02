@@ -2051,6 +2051,16 @@ lists: null and an empty list for a route that was never reflected. In
 `show.adj_out` they are what the peer was sent, so a reflector's own
 ORIGINATOR_ID and cluster ID show there and not in the Loc-RIB.
 
+**A global route over SRv6 has `srv6` on its rows** (RFC 9252 sections
+5.3 and 5.4), in `show.vpn`'s shape: `sid`, `behavior`, `structure`,
+`transposed`, and `invalid` when section 7 makes it ineligible. A
+received route has it in `show.routes`, `show.rib` and `show.adj_in`,
+read from its Prefix-SID; `show.adj_out` has the SID a route was sent
+with; `show.fib` has the SID a prefix was installed toward; and a route
+this daemon originates has, in `show.routes` and `show.rib`, the global
+SID it is sent with while a neighbor has `srv6: true` and the SID is
+installed. A route with no SRv6 L3 Service TLV has no such key.
+
 **Measured on 2026-11-02 rather than assumed: every state bgp4r's FSM
 reaches is in that list once downcased.** The ones it sets are `:Idle`,
 `:Active`, `:OpenSent`, `:OpenConfirm` and `:Established`. It never

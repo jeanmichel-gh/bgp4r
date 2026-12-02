@@ -162,7 +162,7 @@ one. `prefix` reads one prefix instead of a page.
 | `show.rib` | every path per prefix, and for each one that lost, the step and why | `prefix`, `offset`, `limit` |
 | `show.adj_in` | what one peer sent, as received | `peer` (required), `prefix`, `offset`, `limit` |
 | `show.adj_out` | what went to one peer, and under `skipped` what did not and why | `peer` (required), `prefix`, `offset`, `limit` |
-| `show.fib` | what the daemon put in the kernel table, and what the kernel refused | `prefix`, `offset`, `limit` |
+| `show.fib` | what the daemon put in the kernel table, and what the kernel refused; a prefix sent to an SRv6 SID has `srv6`, as the route rows of a global route over SRv6 do | `prefix`, `offset`, `limit` |
 | `show.link_state` | BGP-LS routes, one row per route: sent as a Producer (`peer` null), and received per peer | `offset`, `limit` |
 | `show.unreachability` | Unreachability reports, one row per prefix: `peer` (null for what this daemon reports), `family` (`ipv4`, `ipv6`, `evpn`), `prefix`, for EVPN `rd`, `ethernet_tag`, `route_targets`, then `reporters` (`identifier`, `as`, `reason`, `reason_name`, `timestamp`, `evi`), `as_path`, `reporter_as_not_in_path`, `since` | `family`, `prefix`, `offset`, `limit` |
 | `show.vrfs` | the VRFs, one row each: `name`, `table`, `rd`, `import`, `export`, `device`, `error`, `routes`, `installed`, and `srv6` for a VRF that gives out an SRv6 SID: `sid`, `behavior`, `state`, or a list of those with `family` under `srv6: per_af` | `offset`, `limit` |

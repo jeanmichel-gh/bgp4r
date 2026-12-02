@@ -1982,6 +1982,20 @@ module BGP
       # (RFC 8950), which UpdateBuilder does for an IPv6 next hop. With
       # the SID not installed it is not sent to that neighbor. Any other
       # route, or neighbor, is sent as Export answers.
+      # show.routes's srv6 for a route this daemon originates: what
+      # srv6_decorate puts on it, read back as the far PE reads it, when
+      # some configured neighbor has srv6 and the family's global SID is
+      # installed; nil otherwise. The Loc-RIB route carries no Prefix-SID,
+      # since the SID is added per neighbor on the way out.
+      def originated_srv6(prefix)
+        return nil unless @srv6 && @peers.any?(&:srv6?)
+        afi = prefix.to_s.include?(':') ? 2 : 1
+        return nil unless @srv6.global?(afi)
+        sid = @srv6.global_sid(afi) or return nil
+        psid, = Srv6.prefix_sid(sid, false)
+        BGP::Rib::Srv6Service.of(BGP::Path_attribute.new(psid), []).to_h
+      end
+
       def srv6_decorate(route, peer, result)
         p = @peers.find { |x| x.address.to_s == peer.address.to_s }
         return result unless p&.srv6? && route.local?
