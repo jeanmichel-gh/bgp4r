@@ -74,6 +74,10 @@ class TestBgpSrv6VrfNetns < Test::Unit::TestCase
       sh!('ip', 'netns', 'add', "#{P}-#{n}")
       ns!(n, 'ip', 'link', 'set', 'lo', 'up')
       ns!(n, 'sysctl', '-qw', 'net.ipv4.ip_forward=1', 'net.ipv6.conf.all.forwarding=1')
+      # The GitHub runner's rp_filter, on every node, so a run here is a
+      # run there: ospflab's is 0, and that difference is what hid the
+      # PEs' setting below until CI ran it.
+      ns!(n, 'sysctl', '-qw', 'net.ipv4.conf.all.rp_filter=2', 'net.ipv4.conf.default.rp_filter=2')
     end
     link('c1', 'ce1', 'p1c', 'pe1')
     link('p1p2', 'pe1', 'p2p1', 'pe2')
@@ -83,6 +87,13 @@ class TestBgpSrv6VrfNetns < Test::Unit::TestCase
     ns!('pe1', 'ip', '-6', 'route', 'add', LOCATOR2, 'via', 'fc00:12::2')
     ns!('pe2', 'ip', '-6', 'route', 'add', 'fc00:0:1::/48', 'via', 'fc00:12::1')
     %w[pe1 pe2].each do |pe|
+      # Reverse path filtering off on a PE, before its devices exist so
+      # they take it: with rp_filter 2, the GitHub runner's default, the
+      # IPv4 packet End.DT46 decapsulates into the VRF is dropped and the
+      # SID counts it under errors (measured: run 46776239728, and here
+      # with the runner's setting). The lab sets it, as it sets
+      # strict_mode; docs/daemon.md says so.
+      ns!(pe, 'sysctl', '-qw', 'net.ipv4.conf.all.rp_filter=0', 'net.ipv4.conf.default.rp_filter=0')
       # The VRF device first: net.vrf.strict_mode exists only once the vrf
       # module is loaded, and making the device is what loads it. The CI
       # runner had it unloaded and the sysctl failed; a machine running a

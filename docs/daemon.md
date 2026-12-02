@@ -3010,3 +3010,9 @@ the VPN table; one with no route, or only a default route, is
 Service TLV withdraws the route it came with (RFC 7606 section 2), as
 any treat-as-withdraw finding on a VPN UPDATE now does. bgp4rd sends no
 SRv6 route yet: that is pull request 4.
+
+**A PE whose SID decapsulates IPv4 needs `rp_filter` 0**, set by the lab
+as it sets `net.vrf.strict_mode`: with `net.ipv4.conf.all.rp_filter` 2,
+the default on GitHub's runners, End.DT4 and End.DT46 drop the inner
+IPv4 packet and the SID counts it under `errors`. Measured on the runner
+(kernel 7.0.0-1020-azure) and reproduced on ospflab by setting it.
