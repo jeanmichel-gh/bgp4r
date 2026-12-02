@@ -284,6 +284,18 @@ module BGP
         end
       end
 
+      # show.vrfs's srv6 for one VRF (docs/design/srv6-services.md, "The
+      # API and CLI"): { sid, behavior, state } for End.DT46, a list of
+      # { sid, behavior, family, state } with `srv6: per_af`, or nil for
+      # a VRF that gives out no SID. state is show.srv6_sids's: installed,
+      # or why not, and sid is nil before the locator is known.
+      def vrf_srv6(vrf)
+        mine = rows.select { |r| r['vrf'] == vrf.to_s }
+        return nil if mine.empty?
+        list = mine.collect { |r| r.slice('sid', 'behavior', 'family', 'state') }
+        list.size == 1 && list.first['family'].nil? ? list.first.except('family') : list
+      end
+
       # The SID a VRF's route of afi is sent with, as the exporter wants
       # it: { 'sid', 'behavior', 'structure' => [block, node, function,
       # argument] }, or nil when there is none installed.

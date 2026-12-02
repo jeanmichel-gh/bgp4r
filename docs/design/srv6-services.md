@@ -573,7 +573,7 @@ Additive, none renamed (routescope `docs/design/api-contract.md`):
 
 | Method | Gains |
 | --- | --- |
-| `show.vrfs` | per VRF `srv6`: `{sid, behavior}` or a list with `per_af` |
+| `show.vrfs` | per VRF `srv6`: `{sid, behavior, state}` or a list with `per_af`, each with its `family` |
 | `show.vpn` | per path `srv6`: `{sid, behavior, structure, transposed}`, on a received row and on this PE's own row of a route it sends over SRv6 |
 | `show.vrf` | per route `transport: "srv6"`, `sid`, `mode`, and the gateway and device it resolved to |
 | `show.srv6_sids` | new: each SID bgp4rd allocated, its function, behaviour, VRF or `global`, table, and kernel state (installed, missing, different), as `show.vpn_labels` does for labels |
@@ -934,9 +934,18 @@ shape. `VpnExporter#rows` builds the Prefix-SID it sends and reads it
 back with `Rib::Srv6Service`, the receive side's own reader, so the SID
 is the whole one even when transposed and the two rows cannot drift.
 `srv6_pe_netns_test.rb` holds pe2's own row to pe1's received one.
-Two gaps of the same kind are known and not fixed: `show.routes` and
-`show.fib` give no SID for a global route sent over SRv6, and
-`show.vrfs` has no per VRF `srv6` (the table under "The API and CLI").
+One gap of the same kind is known and not fixed: `show.routes` and
+`show.fib` give no SID for a global route sent over SRv6.
+
+**And `show.vrfs` gained its per VRF `srv6`**, which the table under
+"The API and CLI" designed and pull request 4 left out.
+`Srv6#vrf_srv6` reads `show.srv6_sids`'s rows of one VRF, so the two
+answer the same: `{sid, behavior, state}` for End.DT46, a list of those
+with `family` under `srv6: per_af`, and no key for a VRF that gives out
+no SID. **`state` is beside the design's two keys**, since a SID that
+is not installed is not sent, and the row should say so where it is
+read. Before the locator is known `sid` is nil and `state` is `none`.
+`show vrf`, the text form, does not print it.
 
 ## Out of scope
 

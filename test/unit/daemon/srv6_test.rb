@@ -165,6 +165,34 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
                    'source' => 'static', 'error' => nil }, s.status)
   end
 
+  # show.vrfs's srv6: one SID for End.DT46, a list per family with
+  # per_af, none for a VRF that does not export; state says why one is
+  # not installed, and before the locator is known there is no SID yet.
+  def test_what_show_vrfs_says_of_each_vrf
+    s = srv6({ 'locator' => STATIC }).start
+    assert_equal({ 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'state' => 'installed' }, s.vrf_srv6('A'))
+    assert_equal([{ 'sid' => 'fc00:0:1:e001::', 'behavior' => 'End.DT4', 'family' => 'ipv4', 'state' => 'installed' },
+                  { 'sid' => 'fc00:0:1:e002::', 'behavior' => 'End.DT6', 'family' => 'ipv6', 'state' => 'installed' }],
+                 s.vrf_srv6('B'))
+    assert_nil(s.vrf_srv6('C'), 'C exports nothing')
+    @kernel.refuse = 'B'
+    @kernel.sids.clear
+    s.sync!
+    assert_match(/\Athe kernel refused it/, s.vrf_srv6('B').first['state'])
+  end
+
+  # The Speaker puts that on each show.vrfs row, and leaves a row alone
+  # when there is no srv6: block or the VRF gives out no SID.
+  def test_show_vrfs_rows_carry_it
+    l3vpn = Struct.new(:vrf_rows).new([{ 'name' => 'A' }, { 'name' => 'C' }])
+    speaker = BGP::Daemon::Speaker.allocate
+    speaker.instance_variable_set(:@l3vpn, l3vpn)
+    assert_equal([{ 'name' => 'A' }, { 'name' => 'C' }], speaker.vrfs_rows, 'no srv6: block')
+    speaker.instance_variable_set(:@srv6, srv6({ 'locator' => STATIC }).start)
+    assert_equal([{ 'name' => 'A', 'srv6' => { 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'state' => 'installed' } },
+                  { 'name' => 'C' }], speaker.vrfs_rows)
+  end
+
   # Read back: a SID removed by hand is put back by the next sync, and a
   # quiet sync sends nothing.
   def test_a_sid_removed_by_hand_is_put_back

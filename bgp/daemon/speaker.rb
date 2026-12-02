@@ -1815,8 +1815,14 @@ module BGP
       end
 
       # `show.vrfs` and `show.vrf`: none without a vrfs: block.
+      #
+      # A VRF that gives out an SRv6 SID has `srv6` too, from the srv6:
+      # block (Srv6#vrf_srv6); one that does not has no such key.
       def vrfs_rows
-        @l3vpn ? @l3vpn.vrf_rows : []
+        return [] unless @l3vpn
+        rows = @l3vpn.vrf_rows
+        return rows unless @srv6
+        rows.collect { |r| (x = @srv6.vrf_srv6(r['name'])) ? r.merge('srv6' => x) : r }
       end
 
       # How many of peer's routes are marked stale now, in every table.
