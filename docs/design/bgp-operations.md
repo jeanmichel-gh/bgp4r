@@ -2112,6 +2112,36 @@ As built, `bmp-lab`, 2026-11-29:
   session began nor after `s1` came back. The gate checks `r1`'s only.
 - One scenario, `sessions-up`, passed through routescope on ospflab.
 
+As built, `bmp-lab` with 8d and 8e, 2026-12-02:
+
+- Both routers monitor `pre_policy`, `post_policy` and `loc_rib`. `r1`
+  has an `originate:` route, 10.1.0.0/24, which builds the table both
+  views need, and `export.next_hops` toward `s1`. `r2` has a `network`,
+  10.2.0.0/24, with `no bgp network import-check`, and the route-map
+  `FROM-S1` in: 10.4.3.0/24 denied, MED 77 and community 65002:7 added.
+- `gate.sh` checks each Loc-RIB peer (type 3, address 0.0.0.0, the
+  router's AS and router ID); each Loc-RIB against the router's own
+  table, its own route among them; `r1`'s End-of-RIB for both families;
+  `r1`'s post-policy view the same as its pre-policy one; `r2`'s after
+  the route-map, and its Loc-RIB the same; the withdrawal leaving
+  `r1`'s three views; when `s1` goes, `r1`'s Loc-RIB keeping only its
+  own route and both post-policy views empty; both filling again; and
+  each Loc-RIB with its own route only at the end.
+- **`r1`'s post-policy view equals its pre-policy one here.** `s1`
+  sends no LOCAL_PREF on an external session, so `Table#import` leaves
+  its routes as they came. The functional test covers the difference.
+- The gate prints, and does not check, what FRR 10.7.1 does against
+  the RFCs (`docs/bmp.md` section 6): no Loc-RIB withdrawal when `s1`
+  goes; no pre-policy withdrawal for 10.4.3.0/24, which its route-map
+  denies; and its own `network` sent twice when the station's session
+  begins, the second with Peer Flags 0x40, a reserved bit for peer type
+  3, which `m1` finds as `reserved_flags`. So the gate checks that
+  `r1`'s messages have no finding, and prints `r2`'s.
+- FRR also sends a post-policy withdrawal of 10.4.3.0/24 when `s1`
+  announces it, though it never announced it post-policy.
+- It passed five runs in a row on a copy of the lab on ospflab, 9 s
+  each once the lab was up, and once more on a fresh deployment.
+
 ## Measurements
 
 On ospflab, 2026-11-25, kernel 7.0.0-43-generic, aarch64.

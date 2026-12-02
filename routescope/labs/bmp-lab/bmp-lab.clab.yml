@@ -17,7 +17,9 @@
 #   r2 - m1   10.0.26.0/30    r2:eth2 .1    m1:eth2 .2
 #
 # s1 announces routes to both routers; both report them to m1, and the
-# two reports must hold the same routes. gate.sh is the check.
+# two pre-policy reports must hold the same routes. Each router also
+# reports its post-policy view and its Loc-RIB (RFC 9069), with a route
+# of its own. gate.sh is the check.
 #
 # All three bgp4r nodes come from bgp4r-lab:latest, the root
 # Dockerfile's `lab-node` stage, and are told apart by their command.

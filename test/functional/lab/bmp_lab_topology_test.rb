@@ -65,13 +65,13 @@ class LabBmpLabTopologyTest < Test::Unit::TestCase
   def test_both_routers_dial_m1
     bmp = node_file['bmp']
     assert_equal([{ 'address' => '10.0.16.2', 'port' => 5000, 'retry' => 2 }], bmp['stations'])
-    assert_equal(['pre_policy'], bmp['monitor'])
+    assert_equal(%w[pre_policy post_policy loc_rib], bmp['monitor'])
     assert_equal('r1', bmp['sys_name'], "the name gate.sh asks m1's API for")
     assert_include(nodes['m1']['exec'], 'ip addr add 10.0.16.2/30 dev eth1')
     conf = read('r2/frr.conf')
     assert_match(/^ bmp targets m1$/, conf)
     assert_match(/^  bmp connect 10\.0\.26\.2 port 5000 /, conf)
-    assert_match(/^  bmp monitor ipv4 unicast pre-policy$/, conf)
+    %w[pre-policy post-policy loc-rib].each { |v| assert_match(/^  bmp monitor ipv4 unicast #{v}$/, conf) }
     assert_match(/^hostname r2$/, conf, "FRR's sysName, which gate.sh asks m1's API for")
     assert_include(nodes['m1']['exec'], 'ip addr add 10.0.26.2/30 dev eth2')
     assert_match(/^bgpd_options=".* -M bmp"$/, read('r2/daemons'))
@@ -90,6 +90,32 @@ class LabBmpLabTopologyTest < Test::Unit::TestCase
     assert_equal(%w[10.0.14.2 10.0.24.2], [gate[/^PEER_R1=(\S+)$/, 1], gate[/^PEER_R2=(\S+)$/, 1]])
     %w[10.0.14.1 10.0.24.1].each { |a| assert_match(/session\/(stop|start) "\{\\"peer\\":\\"#{Regexp.escape(a)}\\"\}"/, gate) }
     assert_nothing_raised { BGP::Sim::Injector.new(sim) }
+  end
+
+  # Each router has a route of its own, in its Loc-RIB only. r1's
+  # originate: builds the table that post_policy and loc_rib need, and
+  # r2's route-map makes its post-policy view differ from pre-policy.
+  def test_own_routes_and_r2s_policy
+    c = node_file
+    assert_equal([{ 'prefixes' => ['10.1.0.0/24'] }], c['originate'])
+    assert_equal({ 1 => '10.0.14.1' }, c['export']['next_hops'], "r1's address toward s1")
+    conf = read('r2/frr.conf')
+    assert_match(/^  network 10\.2\.0\.0\/24$/, conf)
+    assert_match(/^ no bgp network import-check$/, conf)
+    assert_match(/^  neighbor 10\.0\.24\.2 route-map FROM-S1 in$/, conf)
+    assert_match(/^ip prefix-list DENIED seq 5 permit 10\.4\.3\.0\/24$/, conf)
+    assert_match(/^route-map FROM-S1 deny 10\n match ip address prefix-list DENIED$/, conf)
+    assert_match(/^ set metric 77\n set community 65002:7 additive$/, conf)
+  end
+
+  def test_the_gate_checks_the_post_policy_views_and_the_loc_ribs
+    %w[post_policy loc_rib].each { |v| assert_match(/holds r1 #{v} /, gate) }
+    assert_match(/loc_peer r1 65001 10\.255\.0\.1/, gate)
+    assert_match(/loc_peer r2 65002 10\.255\.0\.2/, gate)
+    assert_match(/loc_is_table r1/, gate)
+    assert_match(/loc_is_table r2/, gate)
+    assert_match(/holds r1 loc_rib "10\.1\.0\.0\/24"$/, gate)
+    assert_match(/holds r2 post_policy "10\.4\.1\.0\/24 10\.4\.2\.0\/24"$/, gate)
   end
 
   def test_the_gate_compares_both_views_and_exits_on_a_failure
