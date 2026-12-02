@@ -223,4 +223,74 @@ class TestBgpGenVpn < Test::Unit::TestCase
     assert_equal([3], nlris(g.updates.first).collect { |h| h[:label] }.uniq)
     assert_equal([0, 0], nlris(g.updates.first).first[:rd])
   end
+
+  # --- SRv6, docs/design/srv6-services.md pull request 6 ---------------
+
+  SRV6 = { 'locator' => 'fc00:0:9::/48' }.freeze
+
+  def srv6_gen(srv6 = SRV6, extra = {})
+    s = { 'srv6' => srv6, 'vrfs' => 2, 'route_target' => '65000:100',
+          'attributes' => { 'next_hop' => 'fc00:0:9::1' } }.merge(extra)
+    BGP::Gen.new({ 'family' => 'vpn', 'start' => '10.0.0.0/24', 'count' => 2, 'rd' => '65000:1' }.merge(s))
+  end
+
+  # One SID per VRF, the function stepped once per VRF; transposed by
+  # default (RFC 9252 section 4): the SID with the function zeroed, the
+  # function at the top of the label, Offset block + node and Length the
+  # function, which is FRR 10.7.1's placement.
+  def test_each_vrf_gets_a_sid_sent_transposed
+    rows = srv6_gen.updates.flat_map do |u|
+      pa = parse(u).path_attribute
+      info = pa[BGP::Prefix_sid].srv6_l3_service.sid_information
+      pa[BGP::Mp_reach].nlris.collect do |n|
+        h = n.to_hash
+        [h[:rd], h[:prefix], h[:label], info.sid, info.sid_with(h[:label]), info.behavior,
+         info.structure.to_hash[:structure].values]
+      end
+    end
+    st = [32, 16, 16, 0, 16, 48]
+    assert_equal([[[65000, 1], '10.0.0.0/24', 0xe0000, 'fc00:0:9::', 'fc00:0:9:e000::', 20, st],
+                  [[65000, 1], '10.0.1.0/24', 0xe0000, 'fc00:0:9::', 'fc00:0:9:e000::', 20, st],
+                  [[65000, 2], '10.0.0.0/24', 0xe0010, 'fc00:0:9::', 'fc00:0:9:e001::', 20, st],
+                  [[65000, 2], '10.0.1.0/24', 0xe0010, 'fc00:0:9::', 'fc00:0:9:e001::', 20, st]], rows)
+    assert_equal('fc00:0:9::1', mp(srv6_gen.updates.first).nexthops, 'the IPv6 next hop of section 5.1, 24 octets')
+  end
+
+  # Sections 5.1 and 5.2: no transposition, label 3, the SID whole.
+  def test_without_transposition_the_label_is_3
+    u = srv6_gen(SRV6.merge('transposition' => false, 'behavior' => 'End.DT4', 'function' => 0x100)).updates.first
+    info = parse(u).path_attribute[BGP::Prefix_sid].srv6_l3_service.sid_information
+    assert_equal([3, 'fc00:0:9:100::', 19, [32, 16, 16, 0, 0, 0]],
+                 [nlris(u).first[:label], info.sid, info.behavior, info.structure.to_hash[:structure].values])
+  end
+
+  # What the receiving side reads: the SID whole, by VRF.
+  def test_expected_carries_the_sid
+    e = srv6_gen.expected
+    assert_equal([['65000:1', 'fc00:0:9:e000::'], ['65000:2', 'fc00:0:9:e001::']],
+                 e.collect { |r| [r['rd'], r['srv6']['sid']] }.uniq)
+    assert_equal({ 'sid' => 'fc00:0:9:e000::', 'behavior' => 'End.DT46', 'transposed' => true }, e.first['srv6'])
+    assert_equal(0xe0000, e.first['label'])
+  end
+
+  def test_what_srv6_refuses
+    assert_raise_message(/srv6 sets the label/) { srv6_gen(SRV6, 'label' => 100) }
+    assert_raise_message(/srv6.locator "x" is not a prefix/) { srv6_gen('locator' => 'x') }
+    assert_raise_message(/srv6.locator 10.0.0.0\/8 is not IPv6/) { srv6_gen('locator' => '10.0.0.0/8') }
+    assert_raise_message(/srv6: unknown key 'sid'/) { srv6_gen(SRV6.merge('sid' => 'x')) }
+    assert_raise_message(/srv6.behavior: no SRv6 Endpoint Behavior is named "End.DT9"/) { srv6_gen(SRV6.merge('behavior' => 'End.DT9')) }
+    assert_raise_message(/srv6.structure.block/) { srv6_gen(SRV6.merge('structure' => { 'block' => 256 })) }
+    assert_raise_message("'srv6' is for vpn and not for 'unicast'") do
+      BGP::Gen.new('family' => 'unicast', 'start' => '10.0.0.0/24', 'count' => 1, 'srv6' => SRV6)
+    end
+  end
+
+  # Building never validates: a Transposition Length past 20 and an
+  # unknown behaviour go out as asked, which is what a test of section 7
+  # wants to send.
+  def test_nothing_validates_in_srv6
+    u = srv6_gen(SRV6.merge('structure' => { 'block' => 32, 'node' => 16, 'function' => 24 }, 'behavior' => 0x7777)).updates.first
+    info = parse(u, BGP::Update::Info.new(true)).path_attribute[BGP::Prefix_sid].srv6_l3_service.sid_information
+    assert_equal([0x7777, 24], [info.behavior, info.structure.transposition_length])
+  end
 end

@@ -247,10 +247,11 @@ module Features
 
     'srv6' => {
       :area  => 'attributes',
-      :about => 'SRv6 Service TLVs in the Prefix-SID, and transposition',
+      :about => 'SRv6 Service TLVs in the Prefix-SID, transposition, and generated SRv6 VPN feeds with bgp4r-sim\'s srv6_ behaviours',
       :rfc   => 'RFC 9252, RFC 8986 section 10.2',
-      :unit  => %w[path_attributes/prefix_sid_srv6_test srv6_test],
-      :lab   => %w[srv6_fault_frr_test srv6_fault_gobgp_test],
+      :unit  => %w[path_attributes/prefix_sid_srv6_test srv6_test gen/vpn_test sim/injector_test],
+      :functional => %w[gen_test],
+      :lab   => %w[srv6_fault_frr_test srv6_fault_gobgp_test gen_gobgp_test],
     },
 
     'attr-set' => {

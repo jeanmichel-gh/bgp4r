@@ -292,6 +292,14 @@ class GenFunctionalTest < Test::Unit::TestCase
         r['path_id'] = h[:path_id] if h[:path_id]
         r['label'] = h[:label]
         r['rd'] = h[:rd].join(':') if h[:rd]
+        # RFC 9252: the SID whole, as the receiving side puts it back
+        # together from the label (docs/design/srv6-services.md).
+        tlv = pa[:prefix_sid] && pa[:prefix_sid].srv6_l3_service
+        if tlv
+          i = tlv.sid_information
+          r['srv6'] = { 'sid' => i.sid_with(h[:label]), 'behavior' => BGP::Srv6.behavior_key(i.behavior),
+                        'transposed' => i.transposed? }
+        end
         r.merge(attrs)
       end
     end
@@ -380,6 +388,33 @@ class GenFunctionalTest < Test::Unit::TestCase
       v = rd.split(':').last.to_i
       assert_equal([["route_target:65000:#{99 + v}"]], rows.collect { |r| r['extended_communities'] }.uniq, rd)
     end
+  end
+
+  # docs/design/srv6-services.md pull request 6: an SRv6 VPN feed, one
+  # SID per VRF, the function transposed into the label. Each VRF's SID
+  # is stated by hand, since a generator that gave every VRF the first
+  # one's would agree with its own expected.
+  def test_ipv4_vpn_over_srv6
+    session
+    labelled_crosses('family' => 'vpn', 'start' => '10.0.0.0/24', 'count' => 300, 'vrfs' => 3,
+                     'rd' => '65000:1', 'route_target' => '65000:100',
+                     'srv6' => { 'locator' => 'fc00:0:9::/48' },
+                     'attributes' => { 'next_hop' => 'fc00:0:9::1', 'as_path' => [CLIENT_AS] })
+    by_rd = @rows.group_by { |r| r['rd'] }
+    assert_equal({ '65000:1' => [['fc00:0:9:e000::', 0xe0000]], '65000:2' => [['fc00:0:9:e001::', 0xe0010]],
+                   '65000:3' => [['fc00:0:9:e002::', 0xe0020]] },
+                 by_rd.transform_values { |rows| rows.collect { |r| [r['srv6']['sid'], r['label']] }.uniq })
+    assert_equal(['fc00:0:9::1'], @rows.collect { |r| r['next_hop'] }.uniq, 'RFC 9252 section 5.1, an IPv6 next hop')
+  end
+
+  # Sections 5.1 and 5.2: the SID whole and label 3.
+  def test_ipv6_vpn_over_srv6_without_transposition
+    session
+    labelled_crosses('family' => 'vpn', 'start' => '2001:db8::/64', 'count' => 200, 'vrfs' => 2,
+                     'rd' => '65000:1', 'srv6' => { 'locator' => 'fc00:0:9::/48', 'behavior' => 'End.DT6',
+                                                    'transposition' => false },
+                     'attributes' => { 'next_hop' => 'fc00:0:9::1', 'as_path' => [CLIENT_AS] })
+    assert_equal([[3, false, 'End.DT6']], @rows.collect { |r| [r['label'], r['srv6']['transposed'], r['srv6']['behavior']] }.uniq)
   end
 
   def test_ipv6_vpn

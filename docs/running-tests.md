@@ -85,7 +85,7 @@ What it can say about a route.
 | `mp-reach` | 3 | 0 | 0 | MP_REACH_NLRI and MP_UNREACH_NLRI, the gates every family goes through |
 | `tunnel-encap` | 2 | 0 | 0 | Tunnel encapsulation and the PMSI tunnel |
 | `segment-routing` | 1 | 0 | 0 | The BGP Prefix-SID |
-| `srv6` | 2 | 0 | 2 | SRv6 Service TLVs in the Prefix-SID, and transposition |
+| `srv6` | 4 | 1 | 3 | SRv6 Service TLVs in the Prefix-SID, transposition, and generated SRv6 VPN feeds with bgp4r-sim's srv6_ behaviours |
 | `attr-set` | 1 | 0 | 1 | ATTR_SET, a path attribute set inside a path attribute |
 
 ### session
@@ -868,11 +868,12 @@ ruby test/run_feature.rb speaker
 
 ### `srv6`
 
-SRv6 Service TLVs in the Prefix-SID, and transposition.
+SRv6 Service TLVs in the Prefix-SID, transposition, and generated SRv6 VPN feeds with bgp4r-sim's srv6_ behaviours.
 
 - RFC 9252, RFC 8986 section 10.2
-- 2 unit files
+- 4 unit files, 1 functional
 - lab:
+  - `gen_gobgp_test`, needs gobgpd
   - `srv6_fault_frr_test`, needs frr
   - `srv6_fault_gobgp_test`, needs gobgpd
 

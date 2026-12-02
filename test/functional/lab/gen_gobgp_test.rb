@@ -505,6 +505,29 @@ class LabGenGobgpTest < Test::Unit::TestCase
                 })
   end
 
+  # docs/design/srv6-services.md pull request 6: an SRv6 VPN feed, as
+  # GoBGP reads it. The SID in attribute 40 is the one sent, with the
+  # function zeroed (RFC 9252 section 4), and the label GoBGP prints is
+  # that function at the top of the 20 bits; put back together, each VRF
+  # has its own SID, stated here per RD. GoBGP originates no SRv6 route,
+  # so this is one direction (the spec's "Interop").
+  def test_ipv4_vpn_over_srv6
+    session(false, [G::VPN_IPV4])
+    vpn_crosses({ 'family' => 'vpn', 'start' => '10.0.0.0/24', 'count' => 200, 'vrfs' => 3,
+                  'rd' => '65000:1', 'route_target' => '65000:100', 'srv6' => { 'locator' => 'fc00:0:9::/48' },
+                  'attributes' => { 'next_hop' => 'fc00:0:9::1', 'as_path' => [OUR_AS] } }, G::VPN_IPV4,
+                ->(want, path) {
+                  psid = LabHelper::Gobgpd.attrs(path)[40]
+                  assert_not_nil(psid, "GoBGP keeps the Prefix-SID of #{want['rd']} #{want['prefix']}")
+                  sid = Array(psid['TLVs']).flat_map { |t| Array(t['SubTLVs']).collect { |x| x['sid'] } }.compact.first
+                  sent = IPAddr.new_ntoh(sid.unpack1('m0')).to_s
+                  n = want['rd'].split(':').last.to_i
+                  assert_equal('fc00:0:9::', sent, 'the SID with the function zeroed')
+                  assert_equal("fc00:0:9:e00#{n - 1}::", BGP::Srv6.compose(sent, 48, 16, path['nlri']['labels'].first),
+                               "#{want['rd']}'s SID, put back together from GoBGP's label")
+                })
+  end
+
   # The two other RD types, and RFC 4659's two next hops: an IPv6 one,
   # and an IPv4 one written IPv4-mapped, which GoBGP prints back as the
   # IPv4 address, so expected's own form is the one to compare.
