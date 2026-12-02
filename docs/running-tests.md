@@ -19,7 +19,7 @@ amounts. Measured 2026-11-03:
 
 | Tier | What it needs | Files | Time | Command |
 |---|---|---:|---|---|
-| unit | Ruby | 210 | 21s | `ruby test/run_unit.rb` |
+| unit | Ruby | 211 | 21s | `ruby test/run_unit.rb` |
 | functional | a loopback socket | 38 | 18s | one file at a time, below |
 | lab | gobgpd, FRR, Docker or root | 58 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
 
@@ -82,7 +82,7 @@ What it can say about a route.
 |---|---:|---:|---:|---|
 | `path-attributes` | 15 | 0 | 0 | The attribute container, the registry, and the well-known set |
 | `communities` | 5 | 0 | 0 | Communities, extended, IPv6 extended and large, and every sub-type |
-| `mp-reach` | 3 | 0 | 0 | MP_REACH_NLRI and MP_UNREACH_NLRI, the gates every family goes through |
+| `mp-reach` | 4 | 0 | 0 | MP_REACH_NLRI and MP_UNREACH_NLRI, the gates every family goes through |
 | `tunnel-encap` | 2 | 0 | 0 | Tunnel encapsulation and the PMSI tunnel |
 | `segment-routing` | 1 | 0 | 0 | The BGP Prefix-SID |
 | `srv6` | 4 | 1 | 3 | SRv6 Service TLVs in the Prefix-SID, transposition, and generated SRv6 VPN feeds with bgp4r-sim's srv6_ behaviours |
@@ -639,7 +639,7 @@ ruby test/run_feature.rb messages
 MP_REACH_NLRI and MP_UNREACH_NLRI, the gates every family goes through.
 
 - RFC 4760 sections 3 and 4, RFC 8950
-- 3 unit files
+- 4 unit files
 
 ```
 ruby test/run_feature.rb mp-reach
@@ -1256,5 +1256,5 @@ test file has to be tagged before the suite is green again, which is
 the same arrangement `test/unit/lab_groups_test.rb` has with the CI
 matrix.
 
-306 of 306 test files are tagged. The
+307 of 307 test files are tagged. The
 remainder, if any, is what the guard names.

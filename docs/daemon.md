@@ -2698,6 +2698,15 @@ The first ten are routescope's `Drivers::Sim::ACTIONS`. `behaviour` is
 newer, from `docs/design/bgp-operations.md`, and routescope does not
 send it yet. `/api/topology` lists the names of each kind: `faults`,
 `refresh_faults`, `gr_faults`, `llgr_faults`, `srv6_faults` and `behaviours`.
+**Its `catalogs` key holds the same lists whole**, for a reader that
+shows them to a person: each entry's `name`, `description`, `rfc` and
+what the RFC expects (`action` and `subcode` for a fault, `expected`
+for the others), without the block that builds it. It also holds
+`specimens` whole (name, description, and `afi` and `safi` or the
+attribute `type`) and `mp_reach_families`, which is
+`BGP::Mp_reach::FAMILIES`. The name lists stay as they are, since
+routescope's driver reads them. routescope's scenario reference reads
+`catalogs` (routescope `docs/design/scenario-reference.md`).
 An `srv6_` case (`BGP::Fault::SRV6`, docs/design/srv6-services.md) is a
 VPN route carrying a faulty Prefix-SID: it takes one prefix and a
 `next_hop`, the session's own address unless given, and no `afi` or
@@ -2819,7 +2828,14 @@ added them:
 * **`mp_reach` and `mp_unreach`** take the Hash `Mp_reach.new` and
   `Mp_unreach.new` read, so one message in any family the library
   builds. JSON keys are Strings and the constructors read Symbols, at
-  every depth, which the injector converts.
+  every depth, which the injector converts. **The forms are in
+  `BGP::Mp_reach::FAMILIES`** (`bgp/path_attributes/mp_reach.rb`): one
+  entry per AFI and SAFI, with its RFC section and an example in this
+  JSON form, each one built and round-tripped by
+  `test/unit/path_attributes/mp_reach_families_test.rb`.
+  `GET /api/topology` sends the table under
+  `catalogs.mp_reach_families`. `mp_unreach` takes the same example
+  without its `nexthop`.
 * **`specimen`** names a `BGP::Specimen` entry and sends it in the
   envelope `Fault.update` uses, so the valid catalog and the faulty one
   reach a wire the same way. `prefixes` is its NLRI; a family specimen
