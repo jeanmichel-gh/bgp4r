@@ -449,6 +449,26 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
     assert_equal(:srv6_sid_not_installed, s.send(:srv6_decorate, local, rib_peer, plain).reason)
   end
 
+  # show.routes's srv6 for a route we originate: the global SID it is
+  # sent with, whole, while an srv6 neighbor is configured and the SID
+  # installed; nothing for a family with no global SID.
+  def test_an_originated_routes_row_carries_the_sid_it_is_sent_with
+    s = speaker({ 'srv6' => true, 'capabilities' => [ENH4] }, 'srv6' => GLOBAL.merge('global' => { 'ipv4' => true }), 'rib' => true)
+    s.srv6.sync!
+    assert_equal({ 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT4', 'transposed' => false,
+                   'structure' => { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0,
+                                    'transposition_length' => 0, 'transposition_offset' => 0 } },
+                 s.originated_srv6('10.255.0.1/32'))
+    assert_nil(s.originated_srv6('2001:db8::1/128'), 'no global IPv6 SID')
+    @kernel.sids.clear
+    @kernel.refuse = 'gmain'
+    s.srv6.sync!
+    assert_nil(s.originated_srv6('10.255.0.1/32'), 'a SID not installed is not sent')
+    plain = speaker({ 'capabilities' => [ENH4] }, 'srv6' => GLOBAL.merge('global' => { 'ipv4' => true }), 'rib' => true)
+    plain.srv6.sync!
+    assert_nil(plain.originated_srv6('10.255.0.1/32'), 'no srv6 neighbor')
+  end
+
   # Section 5.4: an IPv6 route needs an IPv6 next hop of ours, and
   # srv6: next_hop is one, unless export: next_hops names another.
   def test_srv6s_next_hop_is_the_exports_ipv6_next_hop

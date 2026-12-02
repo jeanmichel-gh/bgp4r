@@ -934,10 +934,11 @@ shape. `VpnExporter#rows` builds the Prefix-SID it sends and reads it
 back with `Rib::Srv6Service`, the receive side's own reader, so the SID
 is the whole one even when transposed and the two rows cannot drift.
 `srv6_pe_netns_test.rb` holds pe2's own row to pe1's received one.
-One gap of the same kind is known and not fixed: `show.routes` and
-`show.fib` give no SID for a global route sent over SRv6.
+Two gaps of the same kind were known: `show.routes` and `show.fib`
+gave no SID for a global route sent over SRv6, and `show.vrfs` had no
+per VRF `srv6` (the table under "The API and CLI"). Both are closed.
 
-**And `show.vrfs` gained its per VRF `srv6`**, which the table under
+**`show.vrfs` gained its per VRF `srv6`**, which the table under
 "The API and CLI" designed and pull request 4 left out.
 `Srv6#vrf_srv6` reads `show.srv6_sids`'s rows of one VRF, so the two
 answer the same: `{sid, behavior, state}` for End.DT46, a list of those
@@ -946,6 +947,19 @@ no SID. **`state` is beside the design's two keys**, since a SID that
 is not installed is not sent, and the row should say so where it is
 read. Before the locator is known `sid` is nil and `state` is `none`.
 `show vrf`, the text form, does not print it.
+
+**The global table's rows carry the SID too.**
+`Rib::View` puts `srv6` on a path row whose route carries an L3 Service
+TLV, read with `Srv6Service` and no label field, so `show.routes`,
+`show.rib` and `show.adj_in` give a received route's SID, and
+`show.adj_out` the one a route was sent with, since the Router's
+`decorate:` hook writes it into the Adj-RIB-Out. A `show.fib` row has
+the SID its prefix was installed toward. A route bgp4rd originates has
+the global SID it is sent with in `show.routes` and `show.rib`
+(`Speaker#originated_srv6`), as the VPN own row has since #448: the
+Loc-RIB route carries no Prefix-SID, since the SID is added per
+neighbor on the way out. `srv6_pe_netns_test.rb` reads all four from
+two running PEs.
 
 ## Out of scope
 

@@ -21,6 +21,7 @@
 #++
 
 require 'bgp/rib/decision'
+require 'bgp/rib/srv6_service'
 
 module BGP
   module Rib
@@ -316,7 +317,7 @@ module BGP
           f = @table.fib
           next [] unless f
           keys = prefix ? [Route.normalize(prefix)].select { |p| f.prefixes.include?(p) } : fib_prefixes
-          keys.map { |p| { :prefix => p, :next_hop => f[p] } }
+          keys.map { |p| fib_row(f, p) }
         end
       end
 
@@ -507,6 +508,28 @@ module BGP
           :local_pref => value(pa, Local_pref) { |a| a.to_i },
           :med        => value(pa, Multi_exit_disc) { |a| a.to_i } }.merge(communities(pa))
                                                                       .merge(reflection(pa))
+                                                                      .merge(srv6(pa))
+      end
+
+      # One fib_routes row. A prefix installed toward an SRv6 SID has
+      # :srv6, the best route's Srv6Service when it names that SID, which
+      # it does unless the table moved since the install; then the SID
+      # alone, since that is what the kernel was given.
+      def fib_row(f, p)
+        row = { :prefix => p, :next_hop => f[p] }
+        sid = f.sid(p) or return row
+        best = @table.best(p)
+        s = best && Srv6Service.of(best.path_attribute, [])
+        row.merge(:srv6 => s && s.sid == sid ? s.to_h : { 'sid' => sid })
+      end
+
+      # { :srv6 => ... } for a path carrying an SRv6 L3 Service TLV (RFC
+      # 9252 sections 5.3 and 5.4, the global table), and nothing for one
+      # that does not. The shape is show.vpn's, Srv6Service#to_h, read
+      # with no label field, since a global route has none (section 7).
+      def srv6(pa)
+        s = Srv6Service.of(pa, [])
+        s ? { :srv6 => s.to_h } : {}
       end
 
       # The two attributes of RFC 4456 section 8, on every path row of
@@ -564,6 +587,7 @@ module BGP
           :path_id    => route.path_id,
           :local      => route.local? }.merge(communities(route.path_attribute))
                                        .merge(reflection(route.path_attribute))
+                                       .merge(srv6(route.path_attribute))
       end
 
       # One path in the rib view. lost_at is nil for the best one, and

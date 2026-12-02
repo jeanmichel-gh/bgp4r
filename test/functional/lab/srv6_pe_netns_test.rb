@@ -292,6 +292,15 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
     assert_equal(['fc00:0:2:e002::'], r6['encap']['segs'], 'End.DT6')
     assert_equal([['fc00:0:1:e001::', 'End.DT4', 'global', 'installed'], ['fc00:0:1:e002::', 'End.DT6', 'global', 'installed']],
                  @pe1.srv6.rows.select { |x| x['vrf'] == 'global' }.collect { |x| x.values_at('sid', 'behavior', 'vrf', 'state') })
+    # show.routes and show.fib name the SID the kernel has, and pe2's own
+    # row of its loopback the SID it sent.
+    v1, v2 = BGP::Daemon::Views.new(@pe1), BGP::Daemon::Views.new(@pe2)
+    got = v1.routes('prefix' => '10.255.0.2/32')[:rows].first[:srv6]
+    assert_equal(['fc00:0:2:e001::', 'End.DT4'], got.values_at('sid', 'behavior'), "pe1's show.routes")
+    assert_equal(got, v1.fib('prefix' => '10.255.0.2/32')[:rows].first[:srv6], "pe1's show.fib")
+    assert_equal(got, v2.routes('prefix' => '10.255.0.2/32')[:rows].first[:srv6], "pe2's own row")
+    assert_equal(got, v2.adj_out('peer' => '127.0.0.1', 'prefix' => '10.255.0.2/32')[:rows].first[:srv6],
+                 "pe2's show.adj_out, what went out")
     assert(ns('pe1', 'ping', '-c', '2', '-W', '1', '-i', '0.2', '-I', '10.255.0.1', '10.255.0.2'), 'IPv4 loopbacks')
     assert(ns('pe1', 'ping', '-6', '-c', '2', '-W', '1', '-i', '0.2', '-I', '2001:db8:ff::1', '2001:db8:ff::2'), 'IPv6 loopbacks')
     # Section 5: the locator unroutable, the routes come out; back, in.
