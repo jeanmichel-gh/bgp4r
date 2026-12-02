@@ -1,0 +1,26 @@
+# A scenario for routescope's Scenarios panel (docs/scenarios.md there):
+# the interop lab of bgp4r docs/design/srv6-services.md, the parts a
+# scenario can check. What each router reads of the other's SIDs is
+# gate.sh's.
+name: Gate
+description: >-
+  IS-IS with SRv6 comes up between isis4r and FRR, pe1's bgp4rd and
+  pe2's FRR peer over IPv6, and each site reaches the far one in its own
+  VRF over the other PE's SRv6 SIDs: VRF A both families, VRF B IPv4.
+timeout: 240
+
+steps:
+  - expect: { isis_adjacencies: { node: pe1, level: 2, up: 1 } }
+    within: 90
+  - expect: { bgp_session: { node: pe1-bgp, peer: '2001:db8:ff::2', state: established } }
+    within: 120
+  - expect: { vpn_route: { node: pe1-bgp, rd: '65000:21', prefix: 192.168.2.0/24, next_hop: '2001:db8:ff::2', route_target: '65000:100' } }
+    within: 60
+  - expect: { ping: { node: ce1a, to: 192.168.2.2 } }
+    within: 30
+  - expect: { ping: { node: ce2a, to: 192.168.1.2 } }
+    within: 20
+  - expect: { ping: { node: ce1a, to: '2001:db8:2::2' } }
+    within: 20
+  - expect: { ping: { node: ce1b, to: 192.168.2.2 } }
+    within: 20

@@ -1,0 +1,24 @@
+# pe1's isisd: IS-IS level 2 with SRv6 (isis docs/design/srv6.md). Its
+# locator, main, is what bgp4rd gives SIDs from (bgp4r
+# docs/design/srv6-services.md, "Who owns the locator"). See
+# ../srv6-l3vpn-frr.clab.yml.
+system_id: 0000.0000.0001
+hostname: pe1
+areas: [49.0001]
+level: 2
+metric_style: wide
+minimum_lsp_interval: 1
+forwarding: true
+ipv6: true
+router_id: 10.255.0.1
+srv6:
+  locators:
+    - { name: main, prefix: "fc00:0:1::/48", structure: { block: 32, node: 16, function: 16, argument: 0 } }
+  interface: sr0
+  decap: true
+prefixes:
+  - { prefix: 10.255.0.1/32, metric: 0 }
+ipv6_prefixes:
+  - { prefix: 2001:db8:ff::1/128, metric: 0 }
+interfaces:
+  - { name: eth1, ip_addresses: [10.0.13.1], metric: 10, hello_interval: 1, hello_multiplier: 3 }   # to p

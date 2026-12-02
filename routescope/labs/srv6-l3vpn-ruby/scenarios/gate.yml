@@ -1,0 +1,46 @@
+# A scenario for routescope's Scenarios panel (docs/scenarios.md there):
+# bgp4r docs/design/srv6-services.md's lab, the parts a scenario can
+# check. The SIDs, which routescope has no condition for yet (bgp4r's
+# spec, "What routescope will need"), and inj's moving SID are
+# gate.sh's checks.
+name: Gate
+description: >-
+  IS-IS with SRv6 comes up, pe1 and pe2 peer over IPv6 between their
+  loopbacks, and each site reaches the far one in its own VRF, IPv4 and
+  IPv6, on the same addresses, over the other PE's SRv6 SIDs. The
+  global table: pe1's 10.254.0.1 reaches pe2's 10.254.0.2. p's link to
+  pe2 fails: the SIDs stop resolving and the sites lose each other. It
+  comes back, and so do they.
+timeout: 300
+
+steps:
+  - expect: { isis_adjacencies: { node: p, level: 2, up: 2 } }
+    within: 90
+  - expect: { bgp_session: { node: pe1-bgp, peer: '2001:db8:ff::2', state: established } }
+    within: 90
+  - expect: { bgp_session: { node: pe2-bgp, peer: '2001:db8:ff::1', state: established } }
+    within: 30
+  - expect: { vpn_route: { node: pe1-bgp, rd: '65000:21', prefix: 192.168.2.0/24, next_hop: '2001:db8:ff::2', route_target: '65000:100' } }
+    within: 60
+  - expect: { ping: { node: ce1a, to: 192.168.2.2 } }
+    within: 30
+  - expect: { ping: { node: ce1a, to: '2001:db8:2::2' } }
+    within: 20
+  - expect: { ping: { node: ce1b, to: 192.168.2.2 } }
+    within: 10
+  - expect: { ping: { node: ce2a, to: 192.168.1.2 } }
+  - expect: { ping: { node: pe1, from: 10.254.0.1, to: 10.254.0.2 } }
+    within: 30
+
+  - mark: p to pe2 link down
+  - interface: p:eth2
+    state: down
+  - expect: { ping: { node: ce1a, to: 192.168.2.2, reachable: false } }
+    within: 30
+
+  - mark: p to pe2 link up
+  - interface: p:eth2
+    state: up
+  - expect: { ping: { node: ce1a, to: 192.168.2.2 } }
+    within: 90
+    measure: recovery

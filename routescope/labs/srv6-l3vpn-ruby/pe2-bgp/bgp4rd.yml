@@ -1,0 +1,34 @@
+# pe2's BGP half: iBGP with pe1 between the loopbacks, over IPv6, each
+# the other's srv6 neighbor (RFC 9252 section 3.2.1's per neighbor
+# control). VRFs A and B and the global table go over SRv6, with SIDs
+# from isisd's locator main (bgp4r docs/design/srv6-services.md). The
+# VRF devices, gmain, sr0 and the sysctls are pe2's start command's.
+router_id: 10.255.0.2
+as: 65000
+local_address: 2001:db8:ff::2
+log_level: info
+listen_address: '::'
+neighbors:
+  - { address: 2001:db8:ff::1, as: 65000, description: pe1, hold_time: 30, srv6: true,
+      capabilities: [as4_byte, route_refresh, mbgp_ipv4_unicast, mbgp_ipv6_unicast,
+                     mbgp_ipv4_mpls_vpn_unicast, mbgp_ipv6_mpls_vpn_unicast,
+                     { extended_nexthop: [[1, 1, 2], [1, 128, 2]] }] }
+
+vrfs:
+  - { name: A, table: 100, rd: "65000:21", import: ["65000:100"], export: ["65000:100"], srv6: per_af }
+  - { name: B, table: 200, rd: "65000:22", import: ["65000:200"], export: ["65000:200"], srv6: per_af }
+# Each VRF keeps a label for an MPLS neighbor; there is none here.
+l3vpn:
+  labels: { start: 24000, size: 100 }
+srv6:
+  locator: main
+  isisd: /run/isis4r/isisd.sock
+  next_hop: 2001:db8:ff::2
+  global: { ipv4: true, ipv6: true }
+  main_vrf: gmain
+# The global table: this PE's own prefixes, on its lo and not in IS-IS,
+# installed in the main table when they come from the other PE.
+originate:
+  - { prefixes: [10.254.0.2/32, 2001:db8:fe::2/128] }
+export: {}
+fib: { table: 254 }
