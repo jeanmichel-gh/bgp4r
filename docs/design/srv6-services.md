@@ -4,8 +4,9 @@ Status: approved by the owner, 2026-12-01 ("approve the SRv6 services
 spec, bgp4r #434"). The owner gave no separate answers, so each of the
 eight questions at the end takes its recommended answer, as the default
 taken at approval. The owner may change any of them before the pull
-request that builds it. Pull request 1, the codec, is built (#435);
-see "As built" under "Pull requests".
+request that builds it. All seven pull requests are built: 1 (#435),
+2 (#437), 3 (#438), 4 to 6 (#443) and 7 (#444). Each has an "As built"
+note under "Pull requests" saying how it differs from the design.
 
 This is P6's BGP half in routescope's `docs/protocol-coverage.md`: "IS-IS
 SRv6 locators and SIDs, BGP services over SRv6". The IS-IS half is isis
@@ -750,19 +751,175 @@ status line here.
    catalog, bgp4r-sim's `/api/fault` serving it, and the native matrix.
    Before the daemon, so its column is the first thing the daemon's
    receive side is measured against, as `refresh` was.
+
+   **As built, #437.** Differences from the design above:
+   - **The matrix ran against FRR bgpd 10.5.1**, standalone, not 10.7.1
+     in a container: the native harness is `LabHelper::Frr`, and 10.7.1
+     was measured only in the labs (pull request 7). It sends an **IPv4
+     next hop**: a standalone bgpd 10 refuses the Extended Next Hop
+     without zebra, and section 7's checks are on the attribute, so the
+     verdicts hold. `srv6_transposition_global` needs IPv6 unicast and is
+     not run against FRR.
+   - **No bgp4rd column.** The matrix runs against FRR and GoBGP;
+     bgp4rd's answers are asserted where its receive side was built,
+     pull request 3, through `validation.rb` (malformed) and the
+     decision (ineligible).
+   - **GoBGP has two tables, 4.10.0 and 3.23.0**, since they disagree.
+   - What was measured: **no router does section 7's treat-as-withdraw.**
+     FRR 10.5.1 does attribute discard on the empty TLV and both overruns,
+     resets with 3/5 on a short SID Information and on an unknown sub-TLV
+     (which section 7 says is not malformed), and keeps an overrunning
+     SID Structure. GoBGP 4.10.0 does attribute discard on all five
+     malformed cases; 3.23.0 keeps a short SID Information with its SID
+     and **panics** on the unknown sub-TLV. Neither checks any of the
+     five ineligible cases.
+
+   As designed: the fifteen cases, each with section 7's expectation,
+   held to `validation.rb` both ways; bgp4r-sim's `fault` sending them on
+   one VPN-IPv4 route; `srv6_faults` in `/api/topology`.
 3. **Receiving.** `VpnRoute#srv6`, eligibility (`srv6_sid_invalid`),
    resolvability (`srv6_sid_unreachable`), the SRv6 VRF FIB, `show.vpn`,
    `show.vrf`. Checked against bgp4r-sim sending SRv6 VPN routes, and
    FRR's routes in the FRR lab.
+
+   **As built, #438.** Differences from the design above:
+   - **The service is `Rib::Srv6Service`**, a value `VpnRoute#srv6`
+     answers, with the SID whole, the behaviour, the structure,
+     `transposed`, and `invalid` when section 7 or 3.2.1 rules it out.
+     The decision reaches it through a new `ineligible` hook on
+     `Rib::Decision`, since a Route carries no label.
+   - **Resolvability is `ip -j -6 route get fibmatch SID`**, not a plain
+     `route get`: fibmatch answers the route that matched, so a SID
+     reached only by `default` is told apart (question 3).
+   - **A treat-as-withdraw finding on any VPN UPDATE now withdraws its
+     routes** (RFC 7606 section 2). Before, bgp4rd's VPN table installed
+     such routes; section 7 sends a malformed Service TLV there.
+   - **H.Encaps only**, a constant here; `encap: encap.red` came with the
+     `srv6:` block in pull request 4.
+   - **Not checked against bgp4r-sim**: its SRv6 feeds are pull request
+     6. FRR's own octets, captured from 10.7.1, cross a real session in
+     `test/functional/vpn_daemon_test.rb`; `srv6_vrf_netns_test.rb` pings
+     across routes `Rib::L3vpn` installed, in network namespaces.
+   - **Found in CI: a PE needs `rp_filter` 0.** With 2, GitHub's runner
+     default, End.DT4 and End.DT46 drop the IPv4 packet they decapsulate
+     and the SID counts it under `errors`. The lab sets it, as it sets
+     `strict_mode`; `docs/daemon.md` says so.
+   - An IPv4 route's IPv6 gateway is written `via inet6 GW` and reads
+     back under `"via"`, not `"gateway"` (measured), which the kernel
+     comparison handles.
+
+   As designed: section 7's conditions as ineligibility and not
+   findings, the SRv6 transport per route, `show.vpn`'s `srv6` and
+   `show.vrf`'s `transport`, `sid` and `mode`.
 4. **The locator and exporting.** `srv6:` configuration, reading isisd's
    `show.srv6`, function allocation, the seg6local SIDs, the exporter
    with and without transposition, `show.srv6_sids`, `show.status`, the
    `srv6` event. Gate: two bgp4rd over loopback and a fake isisd, then
    FRR reading bgp4rd's routes natively.
+
+   **As built, #443** (with 5 and 6). Differences from the design above:
+   - **`srv6: next_hop`**, a key the design did not have: the IPv6 next
+     hop SRv6 routes carry. The design said `local_address` must be IPv6,
+     but one global `local_address` would then give MPLS neighbors an
+     IPv6 next hop too. Without `next_hop`, bgp4rd takes `local_address`
+     or the session's address when either is IPv6, and sends nothing to
+     an srv6 neighbor otherwise.
+   - **A neighbor's `srv6` and the whole block are restart class**, where
+     the design said bounce and live (`encap`). The neighbor key is
+     checked once, at start, against the block and the capabilities.
+   - **Strict mode is read with `sysctl -n`.** Where that command is
+     missing, the check is skipped and a refused SID says why.
+   - **Every `ip` goes through a Speaker option, `:ip_runner`**, so a
+     test runs a PE's kernel in a network namespace.
+   - **The gate was two bgp4rd in one process**, each with its kernel in
+     its own namespace and a static locator
+     (`srv6_pe_netns_test.rb`), with the fake isisd in the unit tests.
+     **FRR read bgp4rd's routes on an IPv4 next hop**, from the
+     exporter's own Prefix-SID, since a standalone bgpd refuses the
+     Extended Next Hop; FRR 10.7.1 reading them natively is pull request
+     7's lab.
+   - **No `show srv6 sids` operator command**: `bgp4r-cli
+     show.srv6_sids` is the method form.
+
+   As designed: isisd's locator by name, read again on each `srv6`
+   event; functions from 0xe000, one per exporting VRF, two with
+   `per_af`, skipping isisd's; seg6local SIDs on the VRF device, read
+   back each sync; transposed or label 3; `show.srv6_sids`, `srv6` in
+   `show.status`, `srv6` events; the Extended Next Hop refused absent.
 5. **The global table** (5.3, 5.4), with `main_vrf`.
+
+   **As built, #443.** Differences from the design above:
+   - **End.DT6 is `vrftable 254` on `main_vrf`**, not `table 254`.
+     Measured on ospflab: with the legacy `table 254` the SID
+     decapsulates and the reply is lost; with `vrftable` it pings both
+     ways. So both global SIDs need `main_vrf`.
+   - **Only bgp4rd's own routes carry its SID.** A route it learned and
+     passes on goes as it came; section 2's rewriting with the local SID
+     when the next hop changes is not done. A hook on the Router,
+     `decorate:`, adds the SID to a route bgp4rd originates.
+   - **`srv6: next_hop` is also the export rules' IPv6 next hop**, unless
+     `export: next_hops` names one: an IPv6 route needs one of ours.
+   - **Resolvability of a received global route is `Srv6::Reach`**,
+     which asks the FIB's `ip` and asks again every 2 seconds, where the
+     design said `ip monitor`; a prefix whose SID changed sides is
+     decided again.
+   - **No FRR case**, for the Extended Next Hop reason above; the labs
+     run the global table between two bgp4rd only.
+
+   As designed: one SID per family, End.DT4 and End.DT6; the SID whole,
+   no transposition (section 7); an IPv4 route in MP_REACH_NLRI with its
+   IPv6 next hop (RFC 8950), with `{extended_nexthop: [1, 1, 2]}`
+   required; a received route installed by the `fib:` toward its SID.
 6. **bgp4r-sim**: the generator's `srv6:` and the three behaviours.
+
+   **As built, #443.** Differences from the design above:
+   - **`srv6` is a key of the `vpn` family only**, in `bgp/gen/spec.rb`
+     and `bgp/gen/vpn.rb`; `per_vrf.rb` needed nothing. It takes
+     `locator`, `structure`, `behavior`, `function` (0xe000, plus the
+     VRF's number) and `transposition`; it sets the label, so `label`
+     beside it is refused.
+   - **Each behaviour takes the `spec` it changes**, by name or whole,
+     and announces it again changed: `srv6_sid_moves` by `by` (1),
+     `srv6_sid_unroutable` into `locator` (2001:db8:dead::/48,
+     documentation space, by default), `srv6_tlv_dropped` with `label`
+     (3). The design did not say where the routes came from.
+   - **GoBGP 3.23.0 and 4.10.0 read every VRF's SID** from a generated
+     feed (`gen_gobgp_test.rb`), one direction, as designed.
+
+   As designed: one SID per VRF, transposed or not, in bulk through
+   `announce spec:`; the three behaviours in `BGP::Fault::BEHAVIOURS`.
 7. **The labs**: `srv6-l3vpn-ruby`, `srv6-l3vpn-frr`, their ABOUT.md,
    scenarios, topology tests, CI.
+
+   **As built, #444.** Differences from the design above:
+   - **One core path in srv6-l3vpn-ruby**, so the link failure checks
+     section 5 instead of a reroute: with p's link to pe2 down, the SIDs
+     stop resolving, pe1 takes the routes out (`srv6_sid_unreachable`),
+     and puts them back with the link. No `peer.clear` scenario.
+   - **inj is iBGP to pe1 over IPv6**, since pe1 dials every session
+     from its IPv6 loopback. Its SID sits in pe2's locator, so it
+     resolves; nothing answers to it.
+   - **srv6-l3vpn-frr has no global table**: FRR's zebra failed to
+     install its own End.DT4 for the default VRF
+     when measured. VRF B uses FRR's End.DT4
+     and End.DT6, the legacy `table` form, so its IPv6 is checked by the
+     gate and not by the scenario.
+   - **Three lab facts the deploys found**, each in the files: the
+     isis4r image has no `sysctl`, so the PEs write `/proc/sys`; a PE
+     needs `rp_filter` 0 (pull request 3); and FRR's zebra installs a
+     VRF's SIDs the moment the VRF appears and never retries one refused
+     for strict mode, so FRR's PE sets strict mode first.
+   - **What no scenario can say is in each lab's `gate.sh`**: every SID,
+     each route's SID on both sides, inj's SID moving. routescope has no
+     condition on a SID yet ("What routescope will need").
+   - **CI builds isis4r** from its public repositories, with
+     `datalink-socket` and `bfd4r` beside it, and runs both gates.
+
+   As designed: srv6-l3vpn-ruby with isis4r and bgp4rd as both PEs, VRFs
+   A and B on the same addresses, End.DT46 on pe1 and `per_af` on pe2,
+   the global table on `gmain`, `srv6_sid_moves` from a bgp4r-sim; and
+   srv6-l3vpn-frr with FRR 10.7.1 as the other PE. Both gates passed on
+   ospflab on 2026-12-02 (29 and 18 checks) and in CI.
 
 Then routescope's views spec and its pull requests.
 
