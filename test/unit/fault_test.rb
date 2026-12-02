@@ -411,7 +411,7 @@ class TestFault < Test::Unit::TestCase
     assert_equal(%i[borr_without_eorr gr_restart gr_restart_no_f gr_restart_family_missing gr_never_back
                     gr_no_eor gr_new_connection gr_consecutive gr_consecutive_n gr_graceful_cease
                     gr_hard_reset gr_notification_no_n llgr_long_restart llgr_never_back
-                    llgr_no_llgr_route], BGP::Fault.behaviour_names)
+                    llgr_no_llgr_route srv6_sid_moves srv6_sid_unroutable srv6_tlv_dropped], BGP::Fault.behaviour_names)
     assert_equal('7313 4', BGP::Fault::BEHAVIOURS.first[3])
     cat = BGP::Fault.behaviour_catalog.to_h { |b| [b[:name], [b[:rfc], b[:needs]]] }
     assert_equal(['RFC 7313 4', nil], cat[:borr_without_eorr])
@@ -423,6 +423,10 @@ class TestFault < Test::Unit::TestCase
     assert_equal(['RFC 9494 4.2 to 4.4', :llgr], cat[:llgr_long_restart])
     assert_equal(['RFC 9494 4.2', :llgr], cat[:llgr_never_back])
     assert_equal(['RFC 9494 4.2', :llgr], cat[:llgr_no_llgr_route])
+    # RFC 9252, docs/design/srv6-services.md pull request 6.
+    assert_equal(['RFC 9252 5', nil], cat[:srv6_sid_moves])
+    assert_equal(['RFC 9252 5', nil], cat[:srv6_sid_unroutable])
+    assert_equal(['RFC 9252 3.2.1', nil], cat[:srv6_tlv_dropped])
   end
 
   # RFC 9494's OPEN cases: section 4.5, LLGR without GR; section 3.1,

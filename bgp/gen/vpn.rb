@@ -22,6 +22,7 @@
 
 require 'bgp/gen/labelled'
 require 'bgp/gen/per_vrf'
+require 'socket'
 
 module BGP
   class Gen
@@ -46,17 +47,64 @@ module BGP
     # 1, 2 and 4 and not for SAFI 128, where it writes 12 octets as
     # handed an IPv4 address, so the mapping is done here. `expected`
     # keeps the address as given, as phase 3's plan does for unicast.
+    #
+    # **SRv6, docs/design/srv6-services.md pull request 6.** With
+    # `srv6:`, each VRF has a SID of the locator, the function `function`
+    # plus the VRF's number, and its routes carry the Prefix-SID with one
+    # SRv6 L3 Service TLV, one SID Information and one SID Structure (RFC
+    # 9252 sections 2 and 3). Transposed (section 4), the function goes in
+    # the label field at its top and out of the SID; otherwise the label
+    # is 3 and the SID whole (section 5.1). `srv6` sets the label, so a
+    # spec giving both is refused. The SID per VRF makes each VRF an
+    # attribute set of its own, as its route target already does.
     class Vpn < Labelled
       include PerVrf
 
       SAFI = IANA::SAFI::MPLS_VPN_UNICAST
 
       def initialize(spec, sender = nil)
+        if spec['srv6'] && spec['label']
+          raise SpecError, 'srv6 sets the label, the function transposed or 3 (RFC 9252 sections 4 and 5.1): ' \
+                           'give one or the other'
+        end
+        @srv6 = spec['srv6']
         read_vrfs(spec, family_name)
         super
       end
 
       def route(i) ; [prefix(i), path_id(i), label(i), rd(vrf(i))] ; end
+
+      def label(i) ; @srv6 ? srv6_service(vrf(i))[2] : super ; end
+
+      # VRF v's SID, whole.
+      def srv6_sid(v)
+        st = @srv6['structure']
+        base = IPAddr.new(@srv6['locator'].split('/').first).to_i
+        shift = 128 - st['block'] - st['node'] - st['function']
+        IPAddr.new((base | ((@srv6['function'] + v) << shift)) & (2**128 - 1), Socket::AF_INET6).to_s
+      end
+
+      # [the Prefix-SID, the SID whole, the label value] of VRF v.
+      def srv6_service(v)
+        (@srv6_cache ||= {})[v] ||= begin
+          st = @srv6['structure']
+          sid = srv6_sid(v)
+          if @srv6['transposition']
+            sent, label = BGP::Srv6.transpose(sid, st['block'] + st['node'], st['function'])
+            tl, to = st['function'], st['block'] + st['node']
+          else
+            sent, label, tl, to = sid, 3, 0, 0
+          end
+          info = BGP::Prefix_sid::Srv6_sid_information.new(sent, @srv6['behavior'],
+            BGP::Prefix_sid::Srv6_sid_structure.new(st['block'], st['node'], st['function'], st['argument'], tl, to))
+          [BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(info)), sid, label]
+        end
+      end
+
+      def row_at(key)
+        r = super
+        @srv6 ? r.merge('srv6' => key.last) : r
+      end
 
       # Eight more octets than labelled, the RD, RFC 4364 section 4.3.4.
       def route_octets ; super + 8 ; end
@@ -79,6 +127,22 @@ module BGP
           h[:path_id] = id if id
           h
         end
+      end
+
+      def build_attributes(a)
+        pa = super(a.reject { |k, _| k == 'srv6' })
+        pa << srv6_service(a['srv6'])[0] if a.key?('srv6')
+        pa
+      end
+
+      # What the routes of one VRF carry: the SID whole, its behaviour by
+      # name and whether it was transposed, as the receiving side reads
+      # them back (bgp/rib/srv6_service.rb).
+      def expected_attributes(a, pa)
+        row = super(a.reject { |k, _| k == 'srv6' }, pa)
+        return row unless a.key?('srv6')
+        row.merge('srv6' => { 'sid' => srv6_service(a['srv6'])[1], 'behavior' => BGP::Srv6.behavior_key(@srv6['behavior']),
+                              'transposed' => @srv6['transposition'] })
       end
 
       def wire_next_hop(nh)

@@ -327,6 +327,13 @@ jobs:
         run: |
           sudo -E env "PATH=$PATH" LAB_REQUIRE_NETNS=1 \
             bundle exec ruby -I. test/functional/lab/srv6_vrf_netns_test.rb
+      # And two bgp4rd PEs exporting to each other over SRv6.
+      - name: Two SRv6 PEs in network namespaces
+        if: matrix.netns
+        shell: bash
+        run: |
+          sudo -E env "PATH=$PATH" LAB_REQUIRE_NETNS=1 \
+            bundle exec ruby -I. test/functional/lab/srv6_pe_netns_test.rb
       - name: Show test failures as an annotation
         if: failure()
         shell: bash

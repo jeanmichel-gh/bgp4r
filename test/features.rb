@@ -247,10 +247,11 @@ module Features
 
     'srv6' => {
       :area  => 'attributes',
-      :about => 'SRv6 Service TLVs in the Prefix-SID, and transposition',
+      :about => 'SRv6 Service TLVs in the Prefix-SID, transposition, and generated SRv6 VPN feeds with bgp4r-sim\'s srv6_ behaviours',
       :rfc   => 'RFC 9252, RFC 8986 section 10.2',
-      :unit  => %w[path_attributes/prefix_sid_srv6_test srv6_test],
-      :lab   => %w[srv6_fault_frr_test srv6_fault_gobgp_test],
+      :unit  => %w[path_attributes/prefix_sid_srv6_test srv6_test gen/vpn_test sim/injector_test],
+      :functional => %w[gen_test],
+      :lab   => %w[srv6_fault_frr_test srv6_fault_gobgp_test gen_gobgp_test],
     },
 
     'attr-set' => {
@@ -565,12 +566,14 @@ module Features
 
     'srv6-vpn' => {
       :area  => 'routing',
-      :about => 'VPN routes over SRv6, received: the SID from the L3 Service TLV, section 7 ineligibility, the resolvability check, seg6 routes in the VRFs',
-      :rfc   => 'RFC 9252 sections 4, 5 and 7; RFC 8986 sections 5.1 and 5.2; RFC 7606 section 2',
+      :about => 'VPN routes over SRv6: the SID from the L3 Service TLV, section 7 ineligibility, the resolvability check, seg6 routes in the VRFs; the locator from isisd, a SID per VRF, and the routes sent with it; the global table',
+      :rfc   => 'RFC 9252 sections 4, 5, 5.3, 5.4 and 7; RFC 8986 sections 5.1 and 5.2; RFC 7606 section 2; RFC 8950',
       :doc   => 'docs/design/srv6-services.md',
-      :unit  => %w[rib/srv6_service_test rib/vpn_table_test rib/vpn_transport_test rib/vrf_fib_test rib/l3vpn_test],
+      :unit  => %w[rib/srv6_service_test rib/vpn_table_test rib/vpn_transport_test rib/vrf_fib_test rib/l3vpn_test
+                   daemon/srv6_test daemon/vpn_exporter_test rib/fib_test rib/ip_route_test rib/update_builder_test
+                   rib/router_test],
       :functional => %w[vpn_daemon_test],
-      :lab   => %w[srv6_vrf_netns_test],
+      :lab   => %w[srv6_vrf_netns_test srv6_pe_netns_test],
     },
 
     'vrfs' => {

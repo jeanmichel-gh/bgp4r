@@ -220,7 +220,10 @@ module BGP
       end
 
       def announcement_message(afi, safi, next_hop, path_attribute, entries)
-        if afi == IANA::AFI::IPv4 && safi == IANA::SAFI::UNICAST
+        # An IPv4 route with an IPv6 next hop goes in MP_REACH_NLRI, AFI 1
+        # SAFI 1 (RFC 8950 section 3), as an SRv6 route of the global
+        # table does (RFC 9252 section 5.3).
+        if afi == IANA::AFI::IPv4 && safi == IANA::SAFI::UNICAST && !next_hop.to_s.include?(':')
           # The attributes already carry NEXT_HOP, which Export set.
           Update.new(copy(path_attribute), Nlri.new(*nlris(entries)))
         else

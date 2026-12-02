@@ -19,9 +19,9 @@ amounts. Measured 2026-11-03:
 
 | Tier | What it needs | Files | Time | Command |
 |---|---|---:|---|---|
-| unit | Ruby | 209 | 21s | `ruby test/run_unit.rb` |
+| unit | Ruby | 210 | 21s | `ruby test/run_unit.rb` |
 | functional | a loopback socket | 38 | 18s | one file at a time, below |
-| lab | gobgpd, FRR, Docker or root | 56 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
+| lab | gobgpd, FRR, Docker or root | 57 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
 
 **The first two tiers together are under a minute and need nothing
 installed.** That is worth knowing before reaching for a lab test.
@@ -85,7 +85,7 @@ What it can say about a route.
 | `mp-reach` | 3 | 0 | 0 | MP_REACH_NLRI and MP_UNREACH_NLRI, the gates every family goes through |
 | `tunnel-encap` | 2 | 0 | 0 | Tunnel encapsulation and the PMSI tunnel |
 | `segment-routing` | 1 | 0 | 0 | The BGP Prefix-SID |
-| `srv6` | 2 | 0 | 2 | SRv6 Service TLVs in the Prefix-SID, and transposition |
+| `srv6` | 4 | 1 | 3 | SRv6 Service TLVs in the Prefix-SID, transposition, and generated SRv6 VPN feeds with bgp4r-sim's srv6_ behaviours |
 | `attr-set` | 1 | 0 | 1 | ATTR_SET, a path attribute set inside a path attribute |
 
 ### session
@@ -126,7 +126,7 @@ Deciding and advertising routes.
 | `macvrfs` | 2 | 1 | 1 | MAC-VRFs: one per VNI, import by Route Target, flood VTEPs from type 3 and remote MACs from type 2 written into vtep4rd, show.macvrfs and show.macvrf |
 | `evpn-export` | 2 | 1 | 1 | EVPN export: type 3 per MAC-VRF and type 2 per local MAC, MAC Mobility sequences, duplicate MACs, the hold on a lost vtep4rd, evpn.clear_duplicate |
 | `evpn-reflector` | 1 | 1 | 0 | EVPN route reflection: types 2 and 3 to clients with ORIGINATOR_ID and CLUSTER_LIST, next hop, labels and PMSI Tunnel kept |
-| `srv6-vpn` | 5 | 1 | 1 | VPN routes over SRv6, received: the SID from the L3 Service TLV, section 7 ineligibility, the resolvability check, seg6 routes in the VRFs |
+| `srv6-vpn` | 11 | 1 | 2 | VPN routes over SRv6: the SID from the L3 Service TLV, section 7 ineligibility, the resolvability check, seg6 routes in the VRFs; the locator from isisd, a SID per VRF, and the routes sent with it; the global table |
 | `vrfs` | 8 | 0 | 0 | A PE's VRFs: import by Route Target, the mpls and gre transports, VRF routes in the kernel, export with a label per VRF, IPv6 over an IPv4 core, CEs by eBGP |
 | `export` | 5 | 1 | 5 | The export rules, Adj-RIB-Out, UPDATE building and the MRAI timer |
 | `fib` | 3 | 0 | 3 | Putting the Loc-RIB in a forwarding table, and packets following it |
@@ -868,11 +868,12 @@ ruby test/run_feature.rb speaker
 
 ### `srv6`
 
-SRv6 Service TLVs in the Prefix-SID, and transposition.
+SRv6 Service TLVs in the Prefix-SID, transposition, and generated SRv6 VPN feeds with bgp4r-sim's srv6_ behaviours.
 
 - RFC 9252, RFC 8986 section 10.2
-- 2 unit files
+- 4 unit files, 1 functional
 - lab:
+  - `gen_gobgp_test`, needs gobgpd
   - `srv6_fault_frr_test`, needs frr
   - `srv6_fault_gobgp_test`, needs gobgpd
 
@@ -882,12 +883,13 @@ ruby test/run_feature.rb srv6
 
 ### `srv6-vpn`
 
-VPN routes over SRv6, received: the SID from the L3 Service TLV, section 7 ineligibility, the resolvability check, seg6 routes in the VRFs.
+VPN routes over SRv6: the SID from the L3 Service TLV, section 7 ineligibility, the resolvability check, seg6 routes in the VRFs; the locator from isisd, a SID per VRF, and the routes sent with it; the global table.
 
-- RFC 9252 sections 4, 5 and 7; RFC 8986 sections 5.1 and 5.2; RFC 7606 section 2
+- RFC 9252 sections 4, 5, 5.3, 5.4 and 7; RFC 8986 sections 5.1 and 5.2; RFC 7606 section 2; RFC 8950
 - Read first: `docs/design/srv6-services.md`
-- 5 unit files, 1 functional
+- 11 unit files, 1 functional
 - lab:
+  - `srv6_pe_netns_test`
   - `srv6_vrf_netns_test`
 
 ```
@@ -1253,5 +1255,5 @@ test file has to be tagged before the suite is green again, which is
 the same arrangement `test/unit/lab_groups_test.rb` has with the CI
 matrix.
 
-303 of 303 test files are tagged. The
+305 of 305 test files are tagged. The
 remainder, if any, is what the guard names.

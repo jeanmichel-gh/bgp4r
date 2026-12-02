@@ -300,4 +300,18 @@ class TestBgpRibUpdateBuilder < Test::Unit::TestCase
     assert_equal 9000, BGP::Rib::UpdateBuilder.new(:max_size => 9000).max_size
   end
 
+
+  # RFC 8950 section 3, as an SRv6 route of the global table goes (RFC
+  # 9252 section 5.3): an IPv4 prefix with an IPv6 next hop travels in
+  # MP_REACH_NLRI, AFI 1 SAFI 1, and NEXT_HOP is left out.
+  def test_an_ipv4_route_with_an_ipv6_next_hop_goes_in_mp_reach
+    msgs = @builder.build(:announce => [announce('10.255.0.1/32', v4_attrs, 'fc00:12::1')])
+    u = BGP::Update.new(msgs.first.encode(@info), @info)
+    mp = u.path_attribute[BGP::Mp_reach]
+    assert_equal([1, 1, 'fc00:12::1'], [mp.afi, mp.safi, mp.nexthops.to_s])
+    assert(!u.path_attribute.has?(BGP::Next_hop))
+    assert_nil(u.nlri)
+    plain = BGP::Update.new(@builder.build(:announce => [announce('10.255.0.1/32', v4_attrs)]).first.encode(@info), @info)
+    assert(!plain.path_attribute.has?(BGP::Mp_reach), 'an IPv4 next hop is RFC 4271 section 4.3 as before')
+  end
 end

@@ -1044,6 +1044,80 @@ synced again every 5 seconds. A next hop that is a real IPv6 address
 needs an IPv6 transport, which bgp4rd does not have: the route is
 unreachable and the row says so. `docs/design/l3vpn-pe.md`, decision 6.
 
+**VPN routes over SRv6** (RFC 9252; `docs/design/srv6-services.md`,
+pull requests 3 and 4). With an `srv6:` block, each exporting VRF gets
+an SRv6 SID from a locator, and a neighbor with `srv6: true` is sent the
+VRF's routes with it:
+
+```yaml
+srv6:
+  locator: main                    # a locator isisd advertises, by name
+  isisd: /run/isis4r/isisd.sock    # the default: where show.srv6 is read
+  functions: { start: 0xe000, size: 4096 }   # the default range
+  encap: encap                     # or encap.red, for routes received
+  transposition: true              # RFC 9252 section 4, the default
+  next_hop: fc00:0:1::1            # the IPv6 next hop of section 5
+  global: { ipv4: true, ipv6: true }   # the global table, pull request 5
+  main_vrf: gmain                  # the VRF device on table 254
+vrfs:
+  - name: A
+    table: 100
+    rd: 65000:1
+    import: [65000:100]
+    export: [65000:100]
+    srv6: dt46                     # End.DT46, the default; per_af: End.DT4 and End.DT6
+neighbors:
+  - address: fc00:0:2::1
+    as: 65000
+    capabilities: [as4_byte, mbgp_ipv4_mpls_vpn_unicast, mbgp_ipv6_mpls_vpn_unicast,
+                   {extended_nexthop: [1, 128, 2]}]
+    srv6: true
+```
+
+**The locator is isisd's**: bgp4rd reads it by name from isisd's
+`show.srv6`, at start and on each `srv6` event, and reconnects when
+isisd goes. A node with no isisd writes `locator: { prefix: fc00:0:1::/48,
+structure: { block: 32, node: 16, function: 16, argument: 0 } }`, and the
+lab routes the prefix. The functions come from `functions`, one per
+exporting VRF in configuration order, two with `per_af`, skipping any
+isisd holds. Each SID goes on its VRF's device, `ip -6 route replace
+fc00:0:1:e000:: encap seg6local action End.DT46 vrftable 100 dev A proto
+bgp`, which needs `net.vrf.strict_mode` 1 (the lab sets it; with 0 no
+SID goes in, and `show.srv6_sids` says why), and is read back at each
+sync, so one removed by hand is put back. `stop` removes them.
+
+A neighbor with `srv6: true` gets a route only once its SID is
+installed: the Prefix-SID with one SRv6 L3 Service TLV, one SID
+Information and one SID Structure, the next hop `next_hop` (else
+`local_address` or the session's address, when IPv6), and the function
+in the label field (transposed) or label 3 with the whole SID
+(`transposition: false`). Every other neighbor gets the MPLS form, so a
+VRF keeps its label too. With VPN-IPv4, `srv6: true` needs the Extended
+Next Hop capability for AFI 1 SAFI 128 (RFC 8950), and bgp4rd stops at
+start without it. A VPN route received with an SRv6 L3 Service TLV goes
+over SRv6, `encap seg6`, to its SID (pull request 3). `srv6`, the
+neighbor's and the block, is read once, at start.
+
+**The global table over SRv6** (RFC 9252 sections 5.3 and 5.4, pull
+request 5). `global: { ipv4: true, ipv6: true }` and `main_vrf: gmain`,
+a VRF device the lab binds to table 254, give the global table one SID
+per family, End.DT4 and End.DT6, `vrftable 254` on `gmain` (measured:
+End.DT6 with the legacy `table 254` decapsulates and the reply is lost).
+A route bgp4rd originates goes to a neighbor with `srv6: true` with that
+SID, whole (no label field, so no transposition, section 7), and the
+`next_hop`; an IPv4 route then goes in MP_REACH_NLRI with its IPv6 next
+hop (RFC 8950), which needs `{extended_nexthop: [1, 1, 2]}`, refused at
+start without it. `next_hop` is also the IPv6 next hop of the export
+rules unless `export: next_hops` names one. A unicast route received
+with an SRv6 L3 Service TLV is installed by the `fib:` toward its SID,
+`ip route replace P encap seg6 mode encap segs SID via inet6 GW dev D
+table 254 proto bgp`. One section 7 refuses is `srv6_sid_invalid`; one
+whose SID has no route, or only a default route, is
+`srv6_sid_unreachable`, asked through the FIB's `ip` and asked again
+every 2 seconds, so the route comes back when the SID resolves. A route
+bgp4rd learned and passes on is sent as it came; only its own carry a
+SID.
+
 **A VPN route reflector** (RFC 4364 section 4.3.3, pull request 6). A
 speaker that reflects unicast, by a neighbor's `route_reflector_client:
 true` or `export: { route_reflector: true }`, reflects VPN routes too,
@@ -1419,6 +1493,7 @@ below.
 | `show.unreachability` | Unreachability reports, SAFI 81 and EVPN route type 254: those this speaker makes, and those received per peer, with their reporters | built |
 | `show.vpn` | the VPN-IPv4 and VPN-IPv6 routes received (AFI 1 and 2 / SAFI 128), one row each: RD, prefix, peer, next hop, labels, Route Targets, Site of Origin (`soo`), `originator_id` and `cluster_list`, best; and those this PE sends, with peer null, reason `local` and their `vrf`. A route with an SRv6 L3 Service TLV (RFC 9252) has `srv6`: `sid` (whole, put back together when transposed), `behavior`, `structure`, `transposed`, and `invalid` when section 7 makes it ineligible | built |
 | `show.vpn_labels` | each exporting VRF's label: label, VRF, the action, installed or why not | built |
+| `show.srv6_sids` | each SRv6 SID this PE gives out: SID, function, behaviour, VRF, table, family, installed or why not. `show.status` gains `srv6`, the locator, its prefix, structure and source. docs/design/srv6-services.md, pull request 4 | built |
 | `show.evpn` | the EVPN routes received, types 2 and 3 (AFI 25 / SAFI 70), one row per path: RD, type, key fields, originator, VNI, `label` (the field's high 20 bits, the label over MPLS), next hop, Route Targets, encapsulation, MAC Mobility, PMSI Tunnel, best; `route_type`, `rd` and `mac` narrow it. With MAC-VRFs, `imported` (their VNIs), `valid` and `invalid` (why not installed). docs/design/evpn.md, pull requests 1 and 2 | built |
 | `show.macvrfs` | the MAC-VRFs: VNI, RD, Route Targets, vtep4rd's state for the VNI, the flood VTEPs, the local and remote MAC counts, `encapsulation`; over MPLS also `labels` (ours) and `flood_labels` (each flood VTEP's BUM label). docs/design/evpn.md, pull request 2; docs/design/evpn-mpls.md, pull request 1 | built |
 | `show.macvrf` | one MAC-VRF's MACs, `vni` required: the remote ones from type 2 routes, with their VTEP and sequence (and over MPLS their `label`), and the local ones vtep4rd learned on its ports; a port MAC that a remote route won is remote from the sync that tells vtep4rd, not local beside it until the next | built |
@@ -2617,7 +2692,7 @@ Actions, as `action => [path, body keys]`, which is the table
 | `session.start` | `/api/session/start` | `peer` |
 | `session.flap` | `/api/session/flap` | `peer`, `count`, `interval` |
 | `refresh` | `/api/refresh` | `peer`, `afi`, `safi`, `subtype` |
-| `behaviour` | `/api/behaviour` | `peer`, `name` from `BGP::Fault::BEHAVIOURS`, `afi`, `safi`; for a `gr_` or `llgr_` one `away` and `drop`; and for `llgr_no_llgr_route` `prefixes` |
+| `behaviour` | `/api/behaviour` | `peer`, `name` from `BGP::Fault::BEHAVIOURS`, `afi`, `safi`; for a `gr_` or `llgr_` one `away` and `drop`; for `llgr_no_llgr_route` `prefixes`; and for an `srv6_` one `spec`, a VPN spec with `srv6`, with `by` for `srv6_sid_moves`, `locator` for `srv6_sid_unroutable` and `label` for `srv6_tlv_dropped` |
 
 The first ten are routescope's `Drivers::Sim::ACTIONS`. `behaviour` is
 newer, from `docs/design/bgp-operations.md`, and routescope does not
@@ -2627,6 +2702,18 @@ An `srv6_` case (`BGP::Fault::SRV6`, docs/design/srv6-services.md) is a
 VPN route carrying a faulty Prefix-SID: it takes one prefix and a
 `next_hop`, the session's own address unless given, and no `afi` or
 `safi`.
+
+**An `srv6_` behaviour announces a VPN spec with `srv6` again,
+changed** (RFC 9252; docs/design/srv6-services.md pull request 6), and
+the receiver's answer is what is tested. `srv6_sid_moves` steps the
+function by `by` (1), so the SID moves and the receiver should
+re-encapsulate (section 5); `srv6_sid_unroutable` puts the SID in
+`locator`, by default `2001:db8:dead::/48`, documentation space no lab
+routes, so the route should be ineligible until it resolves (section 5);
+`srv6_tlv_dropped` sends the same routes with no SRv6 L3 Service TLV and
+`label` (3), so the receiver moves them to MPLS or finds them unusable.
+The spec announced first is the caller's, with `announce`. Each runs
+inline and answers the feed's record, as `announce` does.
 
 **A `gr_` behaviour makes the sim the speaker that restarts** (RFC 4724
 section 4.2, RFC 8538). The sim's peer must list a GR capability of its

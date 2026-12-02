@@ -89,7 +89,7 @@ module BGP
           end
         end
 
-        attr_reader :table, :proto, :netns, :dev, :bin
+        attr_reader :table, :proto, :netns, :dev, :bin, :srv6_mode
 
         # table has no default, deliberately. Every other option here can
         # be wrong without much happening; a route written to the main
@@ -102,9 +102,12 @@ module BGP
         # tests check what would be run without a kernel, root or iproute2.
         # It is useful outside the tests too: a runner is where `sudo`, a
         # remote shell, or a dry run that only logs would go.
+        # srv6_mode: how a route toward an SRv6 SID is encapsulated, encap
+        # (H.Encaps, the default) or encap.red (docs/design/srv6-services.md).
         def initialize(table:, proto: DEFAULT_PROTO, netns: nil, dev: nil,
-                       bin: 'ip', runner: nil)
+                       bin: 'ip', runner: nil, srv6_mode: 'encap')
           raise ArgumentError, 'table: is required' if table.nil?
+          @srv6_mode = srv6_mode.to_s
           @table = table.to_s
           @proto = proto.to_s
           @netns = netns
@@ -176,7 +179,43 @@ module BGP
           dst
         end
 
-        def run(op) ; execute(argv(op)) ; end
+        # An install toward an SRv6 SID resolves the SID first; one with no
+        # usable route to it fails here, with the reason, and runs nothing.
+        def run(op)
+          if op && op.install? && op.sid
+            hop = resolve_sid(op.sid)
+            return Result.new([@bin, 'route', 'get', 'fibmatch', op.sid.to_s], 2, hop) if hop.is_a?(String)
+            return execute(seg6_argv(op, *hop))
+          end
+          execute(argv(op))
+        end
+
+        # [gateway, device] of the kernel's route to sid, from `ip -j -6
+        # route get fibmatch SID` (measured, iproute2 6.19: the dst is the
+        # route that matched), or why there is none: no route, or only
+        # the default route, which does not count (the spec's question 3).
+        def resolve_sid(sid)
+          require 'json' # here, as View#json does: see vpn_transport.rb
+          r = execute(base_argv(true) + ['-j', 'route', 'get', 'fibmatch', sid.to_s])
+          return "no route to SID #{sid}: #{r.output.strip}" unless r.ok?
+          route = JSON.parse(r.output).first or return "no route to SID #{sid}"
+          return "SID #{sid} is reached only by the default route" if route['dst'] == 'default'
+          return "the route to SID #{sid}, #{route['dst']}, has no device" unless route['dev']
+          [route['gateway'], route['dev']]
+        rescue JSON::ParserError => e
+          "ip route get #{sid}: #{e.message}"
+        end
+
+        # The install toward a SID: `ip route replace P encap seg6 mode M
+        # segs SID via [inet6] GW dev D table T proto bgp`. An IPv4
+        # prefix names its IPv6 gateway with `inet6` (measured).
+        def seg6_argv(op, gateway, dev)
+          v6 = self.class.ipv6?(op.prefix)
+          argv = base_argv(v6) + ['route', 'replace', op.prefix.to_s, 'encap', 'seg6', 'mode', @srv6_mode,
+                                  'segs', op.sid.to_s]
+          argv += v6 ? ['via', gateway] : ['via', 'inet6', gateway] if gateway
+          argv + ['dev', dev.to_s] + table_argv + proto_argv
+        end
         def show(ipv6: false) ; execute(show_argv(:ipv6 => ipv6)) ; end
         def flush(ipv6: false) ; execute(flush_argv(:ipv6 => ipv6)) ; end
 

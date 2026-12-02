@@ -228,11 +228,11 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
     assert_equal([24000], l.exports.collect(&:label).uniq, 'one label per VRF, both families')
   end
 
-  def l3vpn(transport: {}, labels: nil, logger: nil)
+  def l3vpn(transport: {}, labels: nil, logger: nil, srv6: nil)
     BGP::Rib::L3vpn.new(vpn_table: @table, vrfs: @vrfs, local_as: 65000, router_id: '10.255.0.1',
                         transport: BGP::Rib::VpnTransport.from_config(transport, runner: @kernel),
                         fib: BGP::Rib::VrfFib.new(runner: @kernel), labels: labels, logger: logger,
-                        ce_table: @ces)
+                        ce_table: @ces, srv6: srv6)
   end
 
   # --- CEs, pull request 7 ------------------------------------------------
@@ -337,6 +337,33 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
                   ['A', '65000:1', '192.168.1.0/30', 24000, ['65000:100']]],
                  l.exports.collect { |e| e.to_a.first(5) })
     assert_equal([nil], l.exports.collect(&:as_path).uniq, 'ours: no CE path')
+  end
+
+  # Pull request 4 of docs/design/srv6-services.md: each export carries
+  # its VRF's SID for its family, as Daemon::Srv6 gives it, synced first;
+  # a VRF with none installed carries nil.
+  class Srv6Stub
+    attr_reader :syncs
+    def initialize ; @syncs = 0 ; end
+    def encap ; 'encap.red' ; end
+    def sync! ; @syncs += 1 ; self ; end
+    def sid_for(vrf, afi)
+      return nil unless vrf == 'A'
+      { 'sid' => afi == 1 ? 'fc00:0:1:e000::' : 'fc00:0:1:e001::', 'behavior' => afi == 1 ? 'End.DT4' : 'End.DT6',
+        'structure' => [32, 16, 16, 0] }
+    end
+  end
+
+  def test_an_export_carries_its_vrfs_sid
+    exporting
+    @vrfs[0].prefixes << '2001:db8:1::/64'
+    stub = Srv6Stub.new
+    l = l3vpn(labels: LABELS, srv6: stub).start
+    assert_equal({ '172.16.1.0/24' => 'fc00:0:1:e000::', '192.168.1.0/30' => 'fc00:0:1:e000::',
+                   '2001:db8:1::/64' => 'fc00:0:1:e001::' },
+                 l.exports.select { |e| e.vrf == 'A' }.to_h { |e| [e.prefix, e.srv6['sid']] })
+    assert_operator(stub.syncs, :>=, 1, 'the SIDs are synced before the exports are worked out')
+    assert_equal([nil], l3vpn(labels: LABELS).start.exports.collect(&:srv6).uniq, 'no srv6: block, no SID')
   end
 
   def test_an_unusable_device_takes_its_label_and_its_routes

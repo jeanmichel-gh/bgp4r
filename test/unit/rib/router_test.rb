@@ -1085,4 +1085,31 @@ class TestBgpRibRouter < Test::Unit::TestCase
     assert_nil(@rib.readvertise('10.0.0.2', 1))
   end
 
+
+  # docs/design/srv6-services.md, pull request 5: decorate sees what
+  # Export answered and its answer is what goes out; a refusal it gives
+  # is recorded as Export's are, and it never sees one Export gave.
+  def test_decorate_changes_what_a_peer_is_sent
+    seen = []
+    deco = lambda do |route, peer, result|
+      seen << [route.prefix, peer.address]
+      next BGP::Rib::Export::Result.new(nil, nil, :not_this_one) if route.prefix == '10.2.0.0/16'
+      pa = BGP::Path_attribute.new(result.path_attribute.encode(true), true)
+      pa << BGP::Multi_exit_disc.new(42)
+      BGP::Rib::Export::Result.new(pa, 'fc00:12::1', result.reason)
+    end
+    n = neighbor
+    @rib.attach(n)
+    @rib.advertise(:decorate => deco)
+    @rib.announce(route('10.1.0.0/16'))
+    @rib.announce(route('10.2.0.0/16'))
+    assert(@rib.drain)
+    assert_equal([['10.1.0.0/16', '10.0.0.2'], ['10.2.0.0/16', '10.0.0.2']], seen.uniq.sort)
+    assert_equal(1, n.sent.size)
+    u = n.sent.first
+    assert_equal(42, u.path_attribute[BGP::Multi_exit_disc].to_i)
+    assert_equal([1, 1, 'fc00:12::1'], [u.path_attribute[BGP::Mp_reach].afi, u.path_attribute[BGP::Mp_reach].safi,
+                                        u.path_attribute[BGP::Mp_reach].nexthops.to_s], 'RFC 8950, the IPv6 next hop')
+    assert_equal([["10.2.0.0/16", :not_this_one]], @rib.router.skipped.collect { |prefix, _, why| [prefix, why] })
+  end
 end

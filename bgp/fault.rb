@@ -298,6 +298,15 @@ module BGP
         'routes deleted at the Long-Lived Stale Time', '9494 4.2', :llgr],
       [:llgr_no_llgr_route, 'one route carried NO_LLGR',
         'removed when the LLGR period begins', '9494 4.2', :llgr],
+      # RFC 9252, docs/design/srv6-services.md pull request 6. Each takes
+      # a VPN `spec` with `srv6` (bgp/gen/vpn.rb) and announces it again,
+      # changed: what the receiver does with routes it already holds.
+      [:srv6_sid_moves, 're-advertises its routes with another function',
+        're-encapsulates to the new SID', '9252 5'],
+      [:srv6_sid_unroutable, 'advertises its routes with a SID outside any routed locator',
+        'route ineligible until the SID resolves', '9252 5'],
+      [:srv6_tlv_dropped, 're-advertises the same routes without the SRv6 L3 Service TLV',
+        'moves them to MPLS or GRE, or makes them unusable', '9252 3.2.1'],
     ].freeze
 
     # RFC 9494's OPEN cases: [name, what is sent, expected, section, a

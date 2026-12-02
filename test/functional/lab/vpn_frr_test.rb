@@ -158,6 +158,54 @@ class VpnFrrTest < Test::Unit::TestCase
                   ['65000:9', '10.9.0.0/16', [3001], ['65000:300'], '127.0.0.2', 100, true]], rows)
   end
 
+  # --- SRv6, docs/design/srv6-services.md pull request 4 ---------------
+  #
+  # What FRR makes of the SRv6 form bgp4rd's exporter builds: the
+  # Prefix-SID and the label from VpnExporter#srv6_service, the two
+  # transposition rules being the thing to hold. **On an IPv4 next hop**,
+  # where a PE sends an IPv6 one (RFC 9252 section 5.1): a standalone
+  # bgpd 10 refuses the Extended Next Hop with no zebra, as
+  # srv6_fault_frr_test.rb measured, and the SID is in the attribute, not
+  # the next hop. The whole PE, IPv6 next hop and all, is the srv6 lab.
+  Srv6Stub = Struct.new(:transposition)
+  SrvSpeaker = Struct.new(:peers, :my_as, :local_address, :srv6)
+  SID = { 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'structure' => [32, 16, 16, 0] }.freeze
+
+  def send_srv6(n, transposition)
+    ex = BGP::Daemon::VpnExporter.new(SrvSpeaker.new([], AS, F::NEXT_HOP, Srv6Stub.new(transposition)))
+    psid, label = ex.srv6_service(SID)
+    n.send_message(BGP::Update.new(BGP::Path_attribute.new(
+      BGP::Origin.new(0), BGP::As_path.new, BGP::Local_pref.new(100),
+      BGP::Mp_reach.new(:afi => 1, :safi => 128, :nexthop => [F::NEXT_HOP],
+                        :nlris => [{ :prefix => '192.168.1.0/24', :rd => [65000, 1], :label => label }]),
+      BGP::Extended_communities.new(BGP::Route_target.new(65000, 100)), psid)))
+  end
+
+  def remote_sid(router)
+    path = nil
+    assert(wait_for { (path = router.vpn_path('65000:1', '192.168.1.0/24')) }, "FRR holds nothing\n#{router.log}")
+    [path['remoteLabel'], path['remoteSid']]
+  end
+
+  # Transposed (section 4): bgpd reads the SID with the function zeroed
+  # and the label field whole, Label Value 0xe0000, function 0xe000 in its
+  # top 16 bits, which is where FRR 10.7.1 puts its own (Label Value 16
+  # for function 1, measured for the spec). Putting the two together is
+  # zebra's, which a standalone bgpd does not run. Measured against
+  # 10.5.1 on 2026-12-01.
+  def test_frr_reads_the_transposed_form
+    n, router = session
+    send_srv6(n, true)
+    assert_equal([0xe0000, 'fc00:0:1::'], remote_sid(router))
+  end
+
+  # Sections 5.1 and 5.2: label 3 and the whole SID.
+  def test_frr_reads_the_whole_sid_and_label_3
+    n, router = session
+    send_srv6(n, false)
+    assert_equal([3, 'fc00:0:1:e000::'], remote_sid(router))
+  end
+
   # **No VPN-IPv6 case here, and that is measured.** FRR 10.5.1's bgpd
   # without zebra refuses AFI 2 on an IPv4 session: it logs "No local
   # IPv6 address, and zebra does not support V6 routing with v4

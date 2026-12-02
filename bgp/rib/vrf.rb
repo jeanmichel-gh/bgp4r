@@ -34,6 +34,7 @@ module BGP
     #       import: [65000:100]          # Import Targets, section 4.3.1
     #       export: [65000:100]          # Export Targets
     #       prefixes: [192.168.1.0/24]   # its own, besides connected ones
+    #       srv6: dt46                   # or per_af, with an srv6: block
     #
     # rd, export and prefixes are what the VRF sends, pull request 3. A
     # list of one may come as one value, which is how a configuration
@@ -41,7 +42,7 @@ module BGP
     #
     # The lab makes the VRF device and its table; bgp4rd checks it
     # (open question 2).
-    Vrf = Struct.new(:name, :table, :rd, :import, :export, :prefixes) do
+    Vrf = Struct.new(:name, :table, :rd, :import, :export, :prefixes, :srv6) do
       # The VRFs of a configuration's `vrfs:` list, each checked. Raises
       # ArgumentError naming the VRF and what is wrong with it.
       def self.list(config)
@@ -73,7 +74,14 @@ module BGP
           ip = IPAddr.new(p.to_s) rescue raise(ArgumentError, "vrf #{name}: prefixes: #{p.inspect} is not a prefix")
           "#{ip}/#{ip.prefix}"
         end
-        new(name, table, rd, import, export, prefixes)
+        # docs/design/srv6-services.md: the SRv6 behaviour of an exporting
+        # VRF's SID, End.DT46 (dt46, the default) or End.DT4 and End.DT6
+        # (per_af). Read only with an srv6: block (bgp/daemon/srv6.rb).
+        srv6 = c.fetch('srv6', 'dt46').to_s
+        unless %w[dt46 per_af].include?(srv6)
+          raise ArgumentError, "vrf #{name}: srv6 is dt46 or per_af, not #{srv6}"
+        end
+        new(name, table, rd, import, export, prefixes, srv6)
       end
 
       # RFC 4364 section 4.2 and RFC 4360 section 4: an administrator, an
@@ -102,7 +110,7 @@ module BGP
     end
 
     # The keys a VRF's entry may have; any other is refused, by name.
-    Vrf::KEYS = %w[name table rd import export prefixes].freeze
+    Vrf::KEYS = %w[name table rd import export prefixes srv6].freeze
 
   end
 end

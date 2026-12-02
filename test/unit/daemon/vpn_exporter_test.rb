@@ -273,4 +273,95 @@ class TestBgpDaemonVpnExporter < Test::Unit::TestCase
     @pe2.up = false
     assert_equal({}, @exporter.sent_counts(@pe2))
   end
+
+  # --- SRv6, docs/design/srv6-services.md pull request 4 ---------------
+
+  # A neighbor with srv6, and the SIDs Daemon::Srv6 would give out.
+  class Srv6Peer < FakePeer
+    def srv6? ; true ; end
+  end
+
+  Srv6Stub = Struct.new(:transposition, :next_hop)
+  SrvSpeaker = Struct.new(:peers, :my_as, :local_address, :srv6)
+
+  SID_A = { 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'structure' => [32, 16, 16, 0] }.freeze
+
+  def srv6_setup(transposition: true, next_hop: 'fc00:0:1::1')
+    @s6 = Srv6Peer.new('10.255.0.5', 65000, session_info(true, vpn6: true))
+    @speaker = SrvSpeaker.new([@pe2, @s6], 65000, '10.255.0.1', Srv6Stub.new(transposition, next_hop))
+    @exporter = BGP::Daemon::VpnExporter.new(@speaker)
+  end
+
+  def srv6_a1(sid = SID_A) ; Export.new('A', '65000:1', '192.168.1.0/30', 24000, ['65000:100'], nil, nil, nil, sid) ; end
+  def srv6_a6(sid = SID_A) ; Export.new('A', '65000:1', '2001:db8:1::/64', 24000, ['65000:100'], nil, nil, nil, sid) ; end
+
+  # What the srv6 neighbor would read, as bgp4rd's own receive side reads
+  # it (pull request 3): the SID whole, its behaviour, the next hop.
+  def srv6_read(peer)
+    p = BGP::Rib::Peer.new(:address => peer.address, :remote_as => 65000, :router_id => '10.255.0.5', :local_as => 65000)
+    peer.sent.flat_map do |u|
+      BGP::Rib::PeerAdapter.vpn_operations(BGP::Update.new(u.encode), p).collect do |op, *a|
+        next [op, *a.first(2)] if op == :withdraw
+        v = a.first
+        [op, v.prefix, v.labels, v.route.next_hop, v.srv6 && v.srv6.to_h.values_at('sid', 'behavior', 'transposed')]
+      end
+    end
+  end
+
+  # RFC 9252 section 4, the RECOMMENDED form: the function out of the SID
+  # and in the label, Offset block + node, Length the function; the IPv6
+  # next hop of section 5, VPN-IPv4 under RFC 8950's 24 octets.
+  def test_an_srv6_neighbor_gets_the_transposed_form
+    srv6_setup
+    @exporter.refresh([srv6_a1, srv6_a6])
+    assert_equal([[:announce, '192.168.1.0/30', [0xe0000], 'fc00:0:1::1', ['fc00:0:1:e000::', 'End.DT46', true]],
+                  [:announce, '2001:db8:1::/64', [0xe0000], 'fc00:0:1::1', ['fc00:0:1:e000::', 'End.DT46', true]]],
+                 srv6_read(@s6))
+    info = @s6.sent.first.path_attribute[BGP::Prefix_sid].srv6_l3_service.sid_information
+    assert_equal(['fc00:0:1::', 19 + 1, [32, 16, 16, 0, 16, 48]],
+                 [info.sid, info.behavior, info.structure.to_hash[:structure].values])
+    # The other neighbor, the MPLS form, as before.
+    assert_equal([[:announce, '65000:1', '192.168.1.0/30', [24000], ['65000:100'], '10.255.0.1']], @pe2.operations)
+    assert(!@pe2.sent.first.path_attribute.has?(BGP::Prefix_sid))
+  end
+
+  # Sections 5.1 and 5.2: no transposition, label 3, the SID whole.
+  def test_without_transposition_the_label_is_implicit_null
+    srv6_setup(transposition: false)
+    @exporter.refresh([srv6_a1])
+    assert_equal([[:announce, '192.168.1.0/30', [3], 'fc00:0:1::1', ['fc00:0:1:e000::', 'End.DT46', false]]], srv6_read(@s6))
+    info = @s6.sent.first.path_attribute[BGP::Prefix_sid].srv6_l3_service.sid_information
+    assert_equal(['fc00:0:1:e000::', [32, 16, 16, 0, 0, 0]], [info.sid, info.structure.to_hash[:structure].values])
+  end
+
+  # Only a route whose SID the kernel holds goes to an srv6 neighbor; a
+  # route that loses its SID is withdrawn from it and stays with the
+  # MPLS neighbor.
+  def test_a_route_with_no_sid_is_withheld_and_withdrawn
+    srv6_setup
+    @exporter.refresh([srv6_a1(nil)])
+    assert_equal([], @s6.sent)
+    assert_equal(1, @pe2.operations.size)
+    @exporter.refresh([srv6_a1])
+    assert_equal(:announce, srv6_read(@s6).last.first)
+    @exporter.refresh([srv6_a1(nil)])
+    assert_equal([:withdraw, '65000:1', '192.168.1.0/30'], srv6_read(@s6).last)
+    assert_equal(:announce, @pe2.operations.last.first, 'the MPLS neighbor keeps the route')
+  end
+
+  def test_a_session_up_gets_only_routes_with_a_sid
+    srv6_setup
+    @exporter.refresh([srv6_a1, Export.new('A', '65000:1', '10.9.0.0/16', 24000, ['65000:100'])])
+    @s6.sent.clear
+    @exporter.session_up(@s6)
+    assert_equal([[:announce, '192.168.1.0/30']], srv6_read(@s6).collect { |o| o.first(2) })
+  end
+
+  # Section 5: an IPv6 next hop. With none to be had the neighbor is
+  # sent nothing, and the log says why.
+  def test_with_no_ipv6_next_hop_nothing_is_sent
+    srv6_setup(next_hop: nil)
+    @exporter.refresh([srv6_a1])
+    assert_equal([], @s6.sent, "local_address and the session's address are IPv4")
+  end
 end
