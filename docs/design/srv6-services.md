@@ -574,7 +574,7 @@ Additive, none renamed (routescope `docs/design/api-contract.md`):
 | Method | Gains |
 | --- | --- |
 | `show.vrfs` | per VRF `srv6`: `{sid, behavior}` or a list with `per_af` |
-| `show.vpn` | per path `srv6`: `{sid, behavior, structure, transposed}` |
+| `show.vpn` | per path `srv6`: `{sid, behavior, structure, transposed}`, on a received row and on this PE's own row of a route it sends over SRv6 |
 | `show.vrf` | per route `transport: "srv6"`, `sid`, `mode`, and the gateway and device it resolved to |
 | `show.srv6_sids` | new: each SID bgp4rd allocated, its function, behaviour, VRF or `global`, table, and kernel state (installed, missing, different), as `show.vpn_labels` does for labels |
 | `show.status` | `srv6: {locator, prefix, structure, source}` when configured |
@@ -922,6 +922,21 @@ status line here.
    ospflab on 2026-12-02 (29 and 18 checks) and in CI.
 
 Then routescope's views spec and its pull requests.
+
+**After the seven: a PE's own VPN rows carry the SID they export.**
+routescope's SRv6 view (routescope #471) found that `show.vpn`'s rows of
+the routes this PE sends, `peer` null, gave the VRF's label and no
+`srv6`. Both are meant: a VRF with SRv6 keeps its MPLS label, since
+`srv6` is per neighbor and an MPLS peer is still sent the label. So the
+own row keeps `labels` and gains `srv6` when some configured neighbor
+has `srv6: true` and the VRF's SID is installed, in a received row's
+shape. `VpnExporter#rows` builds the Prefix-SID it sends and reads it
+back with `Rib::Srv6Service`, the receive side's own reader, so the SID
+is the whole one even when transposed and the two rows cannot drift.
+`srv6_pe_netns_test.rb` holds pe2's own row to pe1's received one.
+Two gaps of the same kind are known and not fixed: `show.routes` and
+`show.fib` give no SID for a global route sent over SRv6, and
+`show.vrfs` has no per VRF `srv6` (the table under "The API and CLI").
 
 ## Out of scope
 
