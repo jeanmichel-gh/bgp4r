@@ -231,6 +231,8 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
     end
     assert_equal([['fc00:0:1:e000::', 'End.DT46', 'A', 'installed']],
                  @pe1.srv6.rows.collect { |r| r.values_at('sid', 'behavior', 'vrf', 'state') })
+    assert_equal({ 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'state' => 'installed' },
+                 @pe1.vrfs_rows.find { |x| x['name'] == 'A' }['srv6'], "show.vrfs's srv6 for VRF A")
     sid2 = JSON.parse(read('pe2', 'ip', '-j', '-6', 'route', 'show', 'fc00:0:2:e000::')).first
     assert_equal({ 'encap_type' => 'seg6local', 'action' => 'End.DT46', 'vrftable' => '100' },
                  sid2['encap'].slice('encap_type', 'action', 'vrftable'), "pe2's SID, which bgp4rd installed")
