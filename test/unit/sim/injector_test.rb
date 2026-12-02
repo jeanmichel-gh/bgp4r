@@ -1703,6 +1703,45 @@ class BGP_Sim_Injector_Test < Test::Unit::TestCase
     assert_equal(BGP::Sim::Injector::PLAN_KEYS, t[:plan])
   end
 
+  # The catalogs whole, beside the name lists, which stay as they were
+  # since routescope's driver reads them. Each whole list has the same
+  # names in the same order as its name list.
+  def test_the_topology_sends_each_catalog_whole_beside_its_names
+    t = injector.topology
+    c = t[:catalogs]
+    %i[faults refresh_faults behaviours gr_faults llgr_faults srv6_faults specimens].each do |k|
+      assert_kind_of(Array, t[k], k)
+      assert_equal(t[k], c[k].collect { |e| e[:name] }, k)
+      c[k].each do |e|
+        assert_false(e.key?(:build), "#{k} #{e[:name]} has no build block")
+        assert_kind_of(String, e[:description], "#{k} #{e[:name]}")
+      end
+    end
+    %i[faults refresh_faults behaviours gr_faults llgr_faults srv6_faults].each do |k|
+      c[k].each { |e| assert_match(/\ARFC \d+/, e[:rfc], "#{k} #{e[:name]}") }
+    end
+    assert_equal({ :name => 'origin_length', :description => 'ORIGIN length not 1',
+                   :action => :treat_as_withdraw, :subcode => 5, :rfc => 'RFC 7606 7.1',
+                   :ibgp => false },
+                 c[:faults].find { |e| e[:name] == 'origin_length' })
+    assert_equal(:ignore, c[:refresh_faults].first[:expected])
+    assert_equal([1, 134], c[:specimens].find { |e| e[:name] == 'flow_spec_vpn' }.values_at(:afi, :safi))
+    assert_equal(BGP::Mp_reach::FAMILIES, c[:mp_reach_families])
+  end
+
+  # What goes over HTTP is JSON, so the whole answer must generate and
+  # read back, with nothing that only Ruby can hold.
+  def test_the_whole_catalogs_survive_json
+    c = JSON.parse(JSON.generate(injector.topology[:catalogs]))
+    assert_equal('origin_length', c['faults'].first['name'])
+    assert_equal('treat_as_withdraw', c['faults'].first['action'])
+    evpn = c['mp_reach_families'].find { |f| f['name'] == 'evpn' }
+    assert_equal([25, 70, 'RFC 7432 section 7'], evpn.values_at('afi', 'safi', 'rfc'))
+    # The example as it comes off the wire is one announce takes.
+    injector.act('announce', 'mp_reach' => evpn['example'])
+    assert_kind_of(BGP::Evpn, peer.updates.last.path_attribute[:mp_reach].nlris.first)
+  end
+
 
   # ---- SRv6, docs/design/srv6-services.md pull request 6 -------------
 

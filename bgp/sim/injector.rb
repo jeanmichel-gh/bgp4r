@@ -361,7 +361,33 @@ module BGP
           :gr_faults         => BGP::Fault.gr_names.collect { |n| n.to_s },
           :llgr_faults       => BGP::Fault.llgr_names.collect { |n| n.to_s },
           :srv6_faults       => BGP::Fault.srv6_names.collect { |n| n.to_s },
-          :specimens         => BGP::Specimen.names.collect { |n| n.to_s } }
+          :specimens         => BGP::Specimen.names.collect { |n| n.to_s },
+          :catalogs          => Injector.catalogs }
+      end
+
+      # The catalogs whole, for a reader that shows them to a person:
+      # each entry's name, description, what the RFC expects and the
+      # section, without the block that builds it. routescope's scenario
+      # reference reads this (routescope docs/design/scenario-reference.md).
+      #
+      # **Beside the name lists above, not in place of them**, since
+      # routescope's driver reads those. One key per list, with the same
+      # name, so `faults` here is the whole of `faults` there.
+      # `mp_reach_families` is `Mp_reach::FAMILIES`, the forms
+      # `announce`'s `mp_reach` takes.
+      def self.catalogs
+        { :faults            => whole(BGP::Fault.catalog),
+          :refresh_faults    => whole(BGP::Fault.refresh_catalog),
+          :behaviours        => whole(BGP::Fault.behaviour_catalog),
+          :gr_faults         => whole(BGP::Fault.gr_catalog),
+          :llgr_faults       => whole(BGP::Fault.llgr_catalog),
+          :srv6_faults       => whole(BGP::Fault.srv6_catalog),
+          :specimens         => whole(BGP::Specimen.catalog),
+          :mp_reach_families => BGP::Mp_reach::FAMILIES }
+      end
+
+      def self.whole(entries)
+        entries.collect { |e| e.reject { |k, _| k == :build }.merge(:name => e[:name].to_s) }
       end
 
       # One row per prefix announced on command, in the shape
