@@ -600,6 +600,23 @@ sends a Peer Up for its Loc-RIB, peer type 3, with only pre-policy
 monitored, and no End-of-RIB for its peer, neither when the station's
 session begins nor after the peer comes back.
 
+With all three views monitored, measured in the same lab on 2026-12-02:
+
+- **No pre-policy withdrawal for a route its inbound policy denies.**
+  `bmp-lab`'s route-map denies 10.4.3.0/24. When the sim withdraws it,
+  FRR sends nothing, and the station's pre-policy view keeps it until
+  the sim's Peer Down. RFC 7854 section 2 defines pre-policy as the
+  Adj-RIB-In before policy.
+- **Its own `network` twice when the session begins**: a Loc-RIB Route
+  Monitoring, then the same with Peer Flags 0x40. RFC 9069 section 4.2
+  defines only F, 0x80, for peer type 3; the rest "MUST be transmitted
+  as 0". The station's finding is `reserved_flags`.
+- **No Loc-RIB withdrawal when the sim goes**, as above. The routes
+  come back with the sim, and a withdrawal from the sim then leaves
+  the Loc-RIB.
+- No End-of-RIB and no Stats Report for the Loc-RIB peer, with no
+  `bmp stats` configured.
+
 bgp4rd's half of the interop is section 7.
 
 ## 7. BMP in bgp4rd
