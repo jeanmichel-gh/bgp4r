@@ -228,7 +228,7 @@ module Features
       :about => 'MP_REACH_NLRI and MP_UNREACH_NLRI, the gates every family goes through',
       :rfc   => 'RFC 4760 sections 3 and 4, RFC 8950',
       :unit  => %w[path_attributes/mp_reach_test path_attributes/mp_unreach_test
-                   nlris/mapped_ipv4_test],
+                   nlris/mapped_ipv4_test path_attributes/mp_reach_families_test],
     },
 
     'tunnel-encap' => {
