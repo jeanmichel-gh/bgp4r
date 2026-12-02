@@ -239,6 +239,11 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
     v = @pe1.vpn_rows.find { |x| x['prefix'] == '192.168.2.0/24' && x['peer'] }
     assert_equal(['fc00:12::2', [0xe0000], true], [v['next_hop'], v['labels'], v['srv6']['transposed']],
                  'transposed, the function in the label (RFC 9252 section 4)')
+    # pe2's own row of that route carries the SID it sent, as pe1 read
+    # it, beside the VRF's MPLS label.
+    own = @pe2.vpn_rows.find { |x| x['prefix'] == '192.168.2.0/24' && x['peer'].nil? }
+    assert_equal(v['srv6'], own['srv6'], "pe2's own row and pe1's received row name one SID")
+    assert_equal([24_000], own['labels'], "the own row keeps the VRF's MPLS label")
     assert(ping('192.168.2.2'), 'IPv4 from ce1 to ce2')
     assert(ping('-6', '2001:db8:2::2'), 'IPv6 from ce1 to ce2')
   end

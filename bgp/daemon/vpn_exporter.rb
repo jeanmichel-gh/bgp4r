@@ -110,19 +110,36 @@ module BGP
       # and ORIGIN are the ones the UPDATE to an internal peer carries:
       # a CE's, or empty and IGP. The text is As_path#as_path's, as in a
       # received row.
+      #
+      # A route an srv6 neighbor is sent also has `srv6`, in a received
+      # row's shape (Rib::Srv6Service#to_h): the Prefix-SID that goes out,
+      # read back as the far PE reads it, so the SID is the whole one even
+      # when its function travels in the label field. `labels` stays the
+      # VRF's MPLS label, which every other neighbor is still sent: srv6
+      # is per neighbor (RFC 9252 section 3.2.1).
       def rows
         nh = next_hop_text
+        srv6 = srv6_exported?
         @lock.synchronize do
           @sent.values.collect do |s|
             e = s.export
-            { 'rd' => e.rd, 'prefix' => e.prefix, 'path_id' => nil, 'peer' => nil, 'next_hop' => nh,
+            row = { 'rd' => e.rd, 'prefix' => e.prefix, 'path_id' => nil, 'peer' => nil, 'next_hop' => nh,
               'labels' => [e.label], 'route_targets' => e.route_targets, 'soo' => e.soo,
               'as_path' => BGP::As_path.new(*Array(e.as_path)).as_path,
               'origin' => e.origin || 0, 'local_pref' => 100, 'med' => nil, 'originator_id' => nil, 'cluster_list' => [],
               'best' => true, 'reason' => 'local', 'vrf' => e.vrf,
               'since' => s.since.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ') }
+            row['srv6'] = srv6_row(e.srv6) if srv6 && e.srv6
+            row
           end
         end
+      end
+
+      # The srv6 of an own row: what srv6_service sends, decoded by the
+      # receive side's own reader, so the two shapes cannot drift.
+      def srv6_row(s)
+        prefix_sid, label = srv6_service(s)
+        BGP::Rib::Srv6Service.of(BGP::Path_attribute.new(prefix_sid), [label]).to_h
       end
 
       # How many routes peer was sent, per family, as VpnTable#counts
@@ -197,6 +214,13 @@ module BGP
       # sends no route the SRv6 way.
       def srv6?(peer)
         @speaker.respond_to?(:srv6) && @speaker.srv6 && peer.respond_to?(:srv6?) && peer.srv6?
+      end
+
+      # True when some configured neighbor is sent routes the SRv6 way,
+      # established or not, so a row does not come and go with a session.
+      def srv6_exported?
+        @speaker.respond_to?(:srv6) && @speaker.srv6 &&
+          @speaker.peers.any? { |p| p.respond_to?(:srv6?) && p.srv6? }
       end
 
       # What one session takes of these: only its negotiated families. A
