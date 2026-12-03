@@ -80,7 +80,7 @@ class TestBgpRibView < Test::Unit::TestCase
   # One route. next_hop: nil leaves NEXT_HOP out altogether, which is what
   # makes a route ineligible for want of a next hop.
   def route(p, prefix = P, origin: 0, med: nil, local_pref: nil, as_path: nil,
-            next_hop: :peer, originator_id: nil, cluster_list: nil, path_id: nil, communities: nil)
+            next_hop: :peer, originator_id: nil, cluster_list: nil, path_id: nil, communities: nil, srv6: nil)
     attrs = [BGP::Origin.new(origin)]
     nh = next_hop == :peer ? p.address : next_hop
     attrs << BGP::Next_hop.new(nh) if nh
@@ -91,7 +91,16 @@ class TestBgpRibView < Test::Unit::TestCase
     attrs << BGP::Originator_id.new(originator_id) if originator_id
     attrs << BGP::Cluster_list.new(*cluster_list) if cluster_list
     attrs << BGP::Communities.new(*communities) if communities
+    attrs << srv6_attribute(*srv6) if srv6
     BGP::Rib::Route.new(prefix, BGP::Path_attribute.new(*attrs), p, :path_id => path_id)
+  end
+
+  # An SRv6 L3 Service TLV in a Prefix-SID (RFC 9252), what a global
+  # route over SRv6 carries: the SID whole, End.DT4, no transposition
+  # unless one is asked for.
+  def srv6_attribute(sid, structure = [32, 16, 16, 0, 0, 0])
+    BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(
+      BGP::Prefix_sid::Srv6_sid_information.new(sid, 'End.DT4', BGP::Prefix_sid::Srv6_sid_structure.new(*structure))))
   end
 
   # A reflected route (RFC 4456 section 8). Both paths of the two
@@ -431,6 +440,26 @@ class TestBgpRibView < Test::Unit::TestCase
      @rib.view.adj_in(I1.address).first].each do |row|
       assert_equal(want, row.slice(*want.keys))
     end
+  end
+
+  # A global route over SRv6 says its SID on every path row, in the
+  # shape show.vpn gives a VPN route's, and a route with none has no
+  # srv6 key (routescope's question of 2026-12-02: the kernel had the
+  # seg6 route and no view said which SID). A transposed SID has no
+  # label field to come back from here, so it says invalid, which is
+  # why the decision sets such a route aside (RFC 9252 section 7).
+  def test_a_path_row_carries_the_srv6_sid_it_was_sent
+    @rib.announce(route(E1, '10.254.0.2/32', :srv6 => ['fc00:0:2:e004::']))
+    @rib.announce(route(E1, '10.254.0.3/32', :srv6 => ['fc00:0:2::', [32, 16, 16, 0, 16, 48]]))
+    @rib.announce(route(E1, P))
+    want = { 'sid' => 'fc00:0:2:e004::', 'behavior' => 'End.DT4', 'transposed' => false,
+             'structure' => { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0,
+                              'transposition_length' => 0, 'transposition_offset' => 0 } }
+    rows = [@rib.view.routes('10.254.0.2/32').first, @rib.view.rib('10.254.0.2/32').first[:paths].first,
+            @rib.view.adj_in(E1.address, '10.254.0.2/32').first]
+    rows.each { |row| assert_equal(want, row[:srv6]) }
+    assert_match(/section 7/, @rib.view.adj_in(E1.address, '10.254.0.3/32').first[:srv6]['invalid'])
+    assert(!@rib.view.routes(P).first.key?(:srv6), 'no Prefix-SID, no key')
   end
 
   # **In the Adj-RIB-Out they are what the client was sent**, so a
@@ -906,34 +935,17 @@ class TestBgpRibView < Test::Unit::TestCase
                  @rib.view.fib_routes('10.1.0.0/16'))
   end
 
-  # A global route over SRv6 (RFC 9252 sections 5.3 and 5.4) carries
-  # its SID on every row, in show.vpn's shape, and the FIB row says the
-  # prefix went to that SID; a route with no Service TLV has no key.
-  SRV6_SID = { 'sid' => 'fc00:0:2:e003::', 'behavior' => 'End.DT4', 'transposed' => false,
-               'structure' => { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0,
-                                'transposition_length' => 0, 'transposition_offset' => 0 } }.freeze
-
-  def srv6_route(p, prefix)
-    r = route(p, prefix)
-    r.path_attribute << BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(
-      BGP::Prefix_sid::Srv6_sid_information.new('fc00:0:2:e003::', 'End.DT4',
-                                                BGP::Prefix_sid::Srv6_sid_structure.new(32, 16, 16, 0, 0, 0))))
-    r
-  end
-
-  def test_a_global_route_over_srv6_carries_its_sid
-    @rib.announce(srv6_route(E1, '10.254.0.2/32'))
-    @rib.announce(route(E1, '10.1.0.0/16'))
+  # A prefix installed toward an SRv6 SID says which, beside the BGP next
+  # hop, which is not where the packet goes (encap seg6, srv6-services.md
+  # pull request 5); one installed via its next hop has no sid key.
+  def test_fib_names_the_sid_a_prefix_was_installed_toward
+    @rib.announce(route(E1, '10.254.0.2/32', :srv6 => ['fc00:0:2:e004::']))
+    @rib.announce(route(E1, P))
     @rib.install(:backend => Backend.new)
     @rib.drain
-    v = @rib.view
-    assert_equal(SRV6_SID, v.routes('10.254.0.2/32').first[:srv6])
-    assert_equal(SRV6_SID, v.rib('10.254.0.2/32').first[:paths].first[:srv6])
-    assert_equal(SRV6_SID, v.adj_in(E1.address, '10.254.0.2/32').first[:srv6])
-    assert_equal({ :prefix => '10.254.0.2/32', :next_hop => '10.0.0.2', :srv6 => SRV6_SID },
-                 v.fib_routes('10.254.0.2/32').first)
-    assert(!v.routes('10.1.0.0/16').first.key?(:srv6), 'no Service TLV, no key')
-    assert(!v.fib_routes('10.1.0.0/16').first.key?(:srv6))
+    assert_equal([{ :prefix => P, :next_hop => '10.0.0.2' },
+                  { :prefix => '10.254.0.2/32', :next_hop => '10.0.0.2', :sid => 'fc00:0:2:e004::' }],
+                 @rib.view.fib_routes)
   end
 
   def test_fib_names_what_the_kernel_refused

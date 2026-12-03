@@ -572,8 +572,12 @@ bgp/daemon/              `bgp4rd` the daemon and `bgp4r-cli` its client;
                          `sid_for` answers only an installed SID, and
                          vpn_exporter.rb sends a neighbor with `srv6: true`
                          the SRv6 form with it, transposed or label 3.
-                         `show.srv6_sids`, `srv6` in `show.status`, and
-                         `srv6` events. Every `ip` goes through the
+                         `show.srv6_sids`, `srv6` in `show.status`, per
+                         VRF in `show.vrfs` and on the PE's own
+                         `show.vpn` rows beside the label, and `srv6`
+                         events. A global route's SID is `srv6` on its
+                         path rows and `sid` in `show.fib`, through
+                         bgp/rib/view.rb. Every `ip` goes through the
                          Speaker's `:ip_runner`, as the VRFs' do now, so a
                          test runs a PE's kernel in a namespace. Pull
                          request 5 adds the global table: `global` gives
@@ -2105,7 +2109,7 @@ CI: `.github/workflows/test.yml` runs both suites on every push to master and ev
 
 `.github/workflows/capture.yml` is the one workflow that deploys a containerlab lab: it builds the `lab-node`, BIRD and GoBGP images, deploys `routescope/labs/bgp4r-lab`, `routescope/labs/rr-lab` and `routescope/labs/fwd-lab` in a job each, and runs each one's `capture.sh`, on demand and on a push that changes `routescope/labs/` or the Dockerfile. Its log is what routescope's BGP fixtures are cut from. **rr-lab's `capture.sh` also checks**: it prints one `CHECK ok` or `CHECK FAIL` line per RFC 4456 fact and fails the job when one fails, because the scenario language has no key for ORIGINATOR_ID or CLUSTER_LIST. **fwd-lab's does the same for forwarding**, because the scenario language has no ping step.
 
-Baseline on 2026-12-02: 4829 tests, 43721 assertions, all passing. The assertion count fell from 33865 with phase 2 of `bgp/gen` and nothing was weakened: `test/unit/gen_test.rb` asserts once per generated feed now, with every faulty message named in the failure, where it asserted once per message. Line coverage of `bgp/` from the unit suite: 96.4%, measured on 2026-11-06 and not since.
+Baseline on 2026-12-03: 4826 tests, 43718 assertions, all passing. The assertion count fell from 33865 with phase 2 of `bgp/gen` and nothing was weakened: `test/unit/gen_test.rb` asserts once per generated feed now, with every faulty message named in the failure, where it asserted once per message. Line coverage of `bgp/` from the unit suite: 96.4%, measured on 2026-11-06 and not since.
 
 **That coverage figure is 98.5% for the library and the rest is the two
 programs, not a gap anywhere else.** Measured the same run: with
