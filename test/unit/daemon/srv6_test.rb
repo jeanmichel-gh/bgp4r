@@ -130,7 +130,6 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
     assert_equal('fc00:0:1:e003::', s.global_sid(1)['sid'])
     assert_equal('End.DT6', s.global_sid(2)['behavior'])
     assert_nil(s.sid_for('gmain', 1), 'a global SID is not a VRF\'s')
-    assert_nil(s.vrf_row('gmain'), 'nor a row of show.vrfs')
     assert(s.global?(1) && s.global?(2))
     assert(!srv6({ 'locator' => STATIC }).global?(1))
   end
@@ -166,19 +165,32 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
                    'source' => 'static', 'error' => nil }, s.status)
   end
 
-  # show.vrfs's srv6: the End.DT46 SID as one Hash, per_af's two as a
-  # list naming the family, nothing for a VRF that exports nothing, and
-  # sid nil with state none while no SID can be given out.
-  def test_a_vrfs_row_names_its_sids
+  # show.vrfs's srv6: one SID for End.DT46, a list per family with
+  # per_af, none for a VRF that does not export; state says why one is
+  # not installed, and before the locator is known there is no SID yet.
+  def test_what_show_vrfs_says_of_each_vrf
     s = srv6({ 'locator' => STATIC }).start
-    assert_equal({ 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'state' => 'installed' }, s.vrf_row('A'))
-    assert_equal([{ 'sid' => 'fc00:0:1:e001::', 'behavior' => 'End.DT4', 'state' => 'installed', 'family' => 'ipv4' },
-                  { 'sid' => 'fc00:0:1:e002::', 'behavior' => 'End.DT6', 'state' => 'installed', 'family' => 'ipv6' }],
-                 s.vrf_row('B'))
-    assert_nil(s.vrf_row('C'))
-    assert_nil(s.vrf_row('nope'))
-    wide = STATIC.merge('structure' => STATIC['structure'].merge('function' => 24))
-    assert_equal({ 'sid' => nil, 'behavior' => 'End.DT46', 'state' => 'none' }, srv6({ 'locator' => wide }).vrf_row('A'))
+    assert_equal({ 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'state' => 'installed' }, s.vrf_srv6('A'))
+    assert_equal([{ 'sid' => 'fc00:0:1:e001::', 'behavior' => 'End.DT4', 'family' => 'ipv4', 'state' => 'installed' },
+                  { 'sid' => 'fc00:0:1:e002::', 'behavior' => 'End.DT6', 'family' => 'ipv6', 'state' => 'installed' }],
+                 s.vrf_srv6('B'))
+    assert_nil(s.vrf_srv6('C'), 'C exports nothing')
+    @kernel.refuse = 'B'
+    @kernel.sids.clear
+    s.sync!
+    assert_match(/\Athe kernel refused it/, s.vrf_srv6('B').first['state'])
+  end
+
+  # The Speaker puts that on each show.vrfs row, and leaves a row alone
+  # when there is no srv6: block or the VRF gives out no SID.
+  def test_show_vrfs_rows_carry_it
+    l3vpn = Struct.new(:vrf_rows).new([{ 'name' => 'A' }, { 'name' => 'C' }])
+    speaker = BGP::Daemon::Speaker.allocate
+    speaker.instance_variable_set(:@l3vpn, l3vpn)
+    assert_equal([{ 'name' => 'A' }, { 'name' => 'C' }], speaker.vrfs_rows, 'no srv6: block')
+    speaker.instance_variable_set(:@srv6, srv6({ 'locator' => STATIC }).start)
+    assert_equal([{ 'name' => 'A', 'srv6' => { 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'state' => 'installed' } },
+                  { 'name' => 'C' }], speaker.vrfs_rows)
   end
 
   # Read back: a SID removed by hand is put back by the next sync, and a
@@ -344,8 +356,6 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
     s = speaker({}, 'srv6' => { 'locator' => STATIC }, 'l3vpn' => { 'labels' => { 'start' => 24_000, 'size' => 10 } },
                 'vrfs' => [{ 'name' => 'A', 'table' => 100, 'rd' => '65000:1', 'export' => ['65000:100'] }])
     assert_equal(['fc00:0:1:e000::'], s.srv6.rows.collect { |r| r['sid'] })
-    assert_equal([['A', { 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'state' => 'missing' }]],
-                 s.vrfs_rows.collect { |r| r.values_at('name', 'srv6') }, 'show.vrfs, before the first sync')
     assert_same(s.srv6, s.l3vpn.instance_variable_get(:@srv6))
     assert_equal('encap', s.l3vpn.instance_variable_get(:@srv6_mode))
     red = speaker({}, 'srv6' => { 'locator' => STATIC, 'encap' => 'encap.red' },
@@ -437,6 +447,26 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
     @kernel.refuse = 'gmain'
     s.srv6.sync!
     assert_equal(:srv6_sid_not_installed, s.send(:srv6_decorate, local, rib_peer, plain).reason)
+  end
+
+  # show.routes's srv6 for a route we originate: the global SID it is
+  # sent with, whole, while an srv6 neighbor is configured and the SID
+  # installed; nothing for a family with no global SID.
+  def test_an_originated_routes_row_carries_the_sid_it_is_sent_with
+    s = speaker({ 'srv6' => true, 'capabilities' => [ENH4] }, 'srv6' => GLOBAL.merge('global' => { 'ipv4' => true }), 'rib' => true)
+    s.srv6.sync!
+    assert_equal({ 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT4', 'transposed' => false,
+                   'structure' => { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0,
+                                    'transposition_length' => 0, 'transposition_offset' => 0 } },
+                 s.originated_srv6('10.255.0.1/32'))
+    assert_nil(s.originated_srv6('2001:db8::1/128'), 'no global IPv6 SID')
+    @kernel.sids.clear
+    @kernel.refuse = 'gmain'
+    s.srv6.sync!
+    assert_nil(s.originated_srv6('10.255.0.1/32'), 'a SID not installed is not sent')
+    plain = speaker({ 'capabilities' => [ENH4] }, 'srv6' => GLOBAL.merge('global' => { 'ipv4' => true }), 'rib' => true)
+    plain.srv6.sync!
+    assert_nil(plain.originated_srv6('10.255.0.1/32'), 'no srv6 neighbor')
   end
 
   # Section 5.4: an IPv6 route needs an IPv6 next hop of ours, and

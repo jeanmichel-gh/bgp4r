@@ -1488,16 +1488,16 @@ below.
 | `show.text` | the Loc-RIB as a router prints it, for `bgp4r-cli -c` | built |
 | `show.adj_in` | one peer's Adj-RIB-In, as received | built |
 | `show.adj_out` | what was sent to one peer, and what was skipped | built |
-| `show.fib` | what the daemon believes is in the kernel table, and what failed; a prefix installed toward an SRv6 SID has its `sid` | built |
+| `show.fib` | what the daemon believes is in the kernel table, and what failed | built |
 | `show.link_state` | BGP-LS routes: sent as a Producer, and received per peer | built |
 | `show.unreachability` | Unreachability reports, SAFI 81 and EVPN route type 254: those this speaker makes, and those received per peer, with their reporters | built |
-| `show.vpn` | the VPN-IPv4 and VPN-IPv6 routes received (AFI 1 and 2 / SAFI 128), one row each: RD, prefix, peer, next hop, labels, Route Targets, Site of Origin (`soo`), `originator_id` and `cluster_list`, best; and those this PE sends, with peer null, reason `local` and their `vrf`; such a row has the VRF's label and, when the VRF has a SID, `srv6` too, since one row stands for every neighbor and a neighbor with `srv6: true` is sent the SID instead. A route with an SRv6 L3 Service TLV (RFC 9252) has `srv6`: `sid` (whole, put back together when transposed), `behavior`, `structure`, `transposed`, and `invalid` when section 7 makes it ineligible | built |
+| `show.vpn` | the VPN-IPv4 and VPN-IPv6 routes received (AFI 1 and 2 / SAFI 128), one row each: RD, prefix, peer, next hop, labels, Route Targets, Site of Origin (`soo`), `originator_id` and `cluster_list`, best; and those this PE sends, with peer null, reason `local` and their `vrf`. A route with an SRv6 L3 Service TLV (RFC 9252) has `srv6`: `sid` (whole, put back together when transposed), `behavior`, `structure`, `transposed`, and `invalid` when section 7 makes it ineligible. An own row has `srv6` too when the route goes to an `srv6: true` neighbor, the SID as sent, and keeps its MPLS `labels` | built |
 | `show.vpn_labels` | each exporting VRF's label: label, VRF, the action, installed or why not | built |
 | `show.srv6_sids` | each SRv6 SID this PE gives out: SID, function, behaviour, VRF, table, family, installed or why not. `show.status` gains `srv6`, the locator, its prefix, structure and source. docs/design/srv6-services.md, pull request 4 | built |
 | `show.evpn` | the EVPN routes received, types 2 and 3 (AFI 25 / SAFI 70), one row per path: RD, type, key fields, originator, VNI, `label` (the field's high 20 bits, the label over MPLS), next hop, Route Targets, encapsulation, MAC Mobility, PMSI Tunnel, best; `route_type`, `rd` and `mac` narrow it. With MAC-VRFs, `imported` (their VNIs), `valid` and `invalid` (why not installed). docs/design/evpn.md, pull requests 1 and 2 | built |
 | `show.macvrfs` | the MAC-VRFs: VNI, RD, Route Targets, vtep4rd's state for the VNI, the flood VTEPs, the local and remote MAC counts, `encapsulation`; over MPLS also `labels` (ours) and `flood_labels` (each flood VTEP's BUM label). docs/design/evpn.md, pull request 2; docs/design/evpn-mpls.md, pull request 1 | built |
 | `show.macvrf` | one MAC-VRF's MACs, `vni` required: the remote ones from type 2 routes, with their VTEP and sequence (and over MPLS their `label`), and the local ones vtep4rd learned on its ports; a port MAC that a remote route won is remote from the sync that tells vtep4rd, not local beside it until the next | built |
-| `show.vrfs` | the VRFs: name, table, RD, Route Targets, the device's state, routes imported and installed; with an `srv6:` block, an exporting VRF's `srv6`: `{sid, behavior, state}`, or a list of two with `family` under `srv6: per_af` | built |
+| `show.vrfs` | the VRFs: name, table, RD, Route Targets, the device's state, routes imported and installed; with an `srv6:` block, each VRF that gives out a SID has `srv6`: `sid`, `behavior` and `state` (installed, or why not), or a list of those with `family` under `srv6: per_af` | built |
 | `show.vrf` | each VRF's imported routes: what is pushed, where it goes, installed or why not; `vrf` picks one. A route over SRv6 has `transport` `srv6`, its `sid` and `mode` (`encap`), and the gateway and device of the kernel's route to the SID | built |
 | `show.rpki` | the RTR caches of `rpki:`, one row each: address, port, preference, state, Session ID, serial, VRP counts, the three intervals (docs/rpki.md) | built |
 | `show.rpki_vrps` | the VRPs origin validation uses now | built |
@@ -2051,14 +2051,15 @@ lists: null and an empty list for a route that was never reflected. In
 `show.adj_out` they are what the peer was sent, so a reflector's own
 ORIGINATOR_ID and cluster ID show there and not in the Loc-RIB.
 
-**A path carrying an SRv6 L3 Service TLV has `srv6` too**, on every
-path row of every view and on no other path: `sid`, `behavior`,
-`structure`, `transposed`, and `invalid` when RFC 9252 section 7 makes
-it unusable, the shape `show.vpn` gives a VPN route. A global route has
-no label field, so a transposed SID there is always `invalid`. In
-`show.adj_out` it is the SID this speaker sent. `show.fib`'s row for a
-prefix installed toward a SID, `encap seg6`, carries that `sid` beside
-the BGP next hop, which is then not where the packet goes.
+**A global route over SRv6 has `srv6` on its rows** (RFC 9252 sections
+5.3 and 5.4), in `show.vpn`'s shape: `sid`, `behavior`, `structure`,
+`transposed`, and `invalid` when section 7 makes it ineligible. A
+received route has it in `show.routes`, `show.rib` and `show.adj_in`,
+read from its Prefix-SID; `show.adj_out` has the SID a route was sent
+with; `show.fib` has the SID a prefix was installed toward; and a route
+this daemon originates has, in `show.routes` and `show.rib`, the global
+SID it is sent with while a neighbor has `srv6: true` and the SID is
+installed. A route with no SRv6 L3 Service TLV has no such key.
 
 **Measured on 2026-11-02 rather than assumed: every state bgp4r's FSM
 reaches is in that list once downcased.** The ones it sets are `:Idle`,
