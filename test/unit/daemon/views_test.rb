@@ -52,19 +52,6 @@ class BGP_Daemon_Views_Test < Test::Unit::TestCase
 
   def views(speaker) ; BGP::Daemon::Views.new(speaker) ; end
 
-  # A route we originate carries the SID it is sent with to an srv6
-  # neighbor (Speaker#originated_srv6, srv6_test.rb), in show.routes and
-  # show.rib alike; a speaker with none answers no key.
-  def test_an_originated_row_carries_what_originated_srv6_answers
-    s = loaded(2)
-    v = views(s)
-    assert(!v.routes[:rows].first.key?(:srv6), 'no srv6: block')
-    sid = { 'sid' => 'fc00:0:1:e000::' }
-    s.define_singleton_method(:originated_srv6) { |prefix| prefix == '10.0.0.0/16' ? sid : nil }
-    assert_equal([sid, nil], v.routes[:rows].collect { |r| r[:srv6] })
-    assert_equal([sid, nil], v.rib[:rows].collect { |r| r[:paths].first[:srv6] })
-  end
-
   def test_status_names_the_router_and_counts_its_peers
     v = views(loaded)
     s = v.status

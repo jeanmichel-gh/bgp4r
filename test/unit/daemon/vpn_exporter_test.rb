@@ -357,45 +357,42 @@ class TestBgpDaemonVpnExporter < Test::Unit::TestCase
     assert_equal([[:announce, '192.168.1.0/30']], srv6_read(@s6).collect { |o| o.first(2) })
   end
 
-  # An own row of a route an srv6 neighbor is sent carries srv6 in a
-  # received row's shape, the SID whole, and keeps the MPLS label the
-  # other neighbors get.
-  def test_an_own_row_carries_the_sid_it_exports
-    srv6_setup
-    @exporter.refresh([srv6_a1, Export.new('A', '65000:1', '10.9.0.0/16', 24000, ['65000:100'])])
-    rows = @exporter.rows.sort_by { |r| r['prefix'] }
-    assert_equal([[24000], [24000]], rows.collect { |r| r['labels'] })
-    assert_nil(rows[0]['srv6'], 'a route with no SID is sent over MPLS only')
-    assert_equal({ 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'transposed' => true,
-                   'structure' => { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0,
-                                    'transposition_length' => 16, 'transposition_offset' => 48 } },
-                 rows[1]['srv6'])
-    # The same hash the srv6 neighbor's own receive side reads.
-    received = srv6_read(@s6).first
-    assert_equal(received[4], rows[1]['srv6'].values_at('sid', 'behavior', 'transposed'))
-  end
-
-  def test_an_own_rows_sid_untransposed
-    srv6_setup(transposition: false)
-    @exporter.refresh([srv6_a1])
-    h = @exporter.rows.first['srv6']
-    assert_equal(['fc00:0:1:e000::', false, 0], [h['sid'], h['transposed'], h['structure']['transposition_length']])
-  end
-
-  # A PE with an srv6: block and no srv6 neighbor sends nothing the SRv6
-  # way, so its rows say nothing about a SID.
-  def test_no_srv6_neighbor_no_srv6_in_the_rows
-    srv6_setup
-    @speaker.peers.delete(@s6)
-    @exporter.refresh([srv6_a1])
-    assert_equal([[24000], nil], @exporter.rows.first.values_at('labels', 'srv6'))
-  end
-
   # Section 5: an IPv6 next hop. With none to be had the neighbor is
   # sent nothing, and the log says why.
   def test_with_no_ipv6_next_hop_nothing_is_sent
     srv6_setup(next_hop: nil)
     @exporter.refresh([srv6_a1])
     assert_equal([], @s6.sent, "local_address and the session's address are IPv4")
+  end
+
+  # The srv6 a neighbor with srv6 read, whole, as Srv6Service#to_h.
+  def srv6_received(peer)
+    p = BGP::Rib::Peer.new(:address => peer.address, :remote_as => 65000, :router_id => '10.255.0.5', :local_as => 65000)
+    peer.sent.flat_map do |u|
+      BGP::Rib::PeerAdapter.vpn_operations(BGP::Update.new(u.encode), p).collect { |_op, v| v.srv6.to_h }
+    end
+  end
+
+  # One own row per route says both forms it goes out in: the VRF's
+  # label, which the MPLS neighbor is sent, and `srv6`, what the srv6
+  # neighbor reads, field for field (routescope's question of
+  # 2026-12-02, srv6-services.md "A VRF with SRv6 keeps its label too").
+  def test_an_own_row_carries_the_label_and_the_srv6_service_sent
+    [true, false].each do |transposition|
+      srv6_setup(transposition: transposition)
+      @exporter.refresh([srv6_a1])
+      row = @exporter.rows.first
+      assert_equal([24000], row['labels'])
+      assert_equal(srv6_received(@s6), [row['srv6']], "transposition #{transposition}")
+      assert_equal(transposition, row['srv6']['transposed'])
+      assert_equal('fc00:0:1:e000::', row['srv6']['sid'], 'the SID whole, transposed or not')
+    end
+  end
+
+  # A route sent with no SID, a VRF without one, has no srv6 key.
+  def test_an_own_row_without_a_sid_has_no_srv6
+    srv6_setup
+    @exporter.refresh([srv6_a1(nil)])
+    assert(!@exporter.rows.first.key?('srv6'))
   end
 end

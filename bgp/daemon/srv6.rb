@@ -117,6 +117,20 @@ module BGP
         [BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(info)), label]
       end
 
+      # A SID as sid_for gives it, as a show.vpn row's `srv6` reads, the
+      # shape Rib::Srv6Service#to_h gives a received route: the whole
+      # SID, the behaviour's name, the six lengths of the SID Structure
+      # as sent, and whether the function travels in the label field.
+      # What prefix_sid builds, as data, so the row and the wire agree.
+      def self.service_row(s, transposed)
+        block, node, function, argument = s['structure']
+        tl, to = transposed ? [function, block + node] : [0, 0]
+        { 'sid' => s['sid'], 'behavior' => s['behavior'],
+          'structure' => { 'block' => block, 'node' => node, 'function' => function, 'argument' => argument,
+                           'transposition_length' => tl, 'transposition_offset' => to },
+          'transposed' => transposed }
+      end
+
       # The IPv6 next hop of an SRv6 route (RFC 9252 section 5), of these
       # candidates in order, or nil.
       def self.ipv6_of(*candidates)
@@ -284,16 +298,20 @@ module BGP
         end
       end
 
-      # show.vrfs's srv6 for one VRF (docs/design/srv6-services.md, "The
-      # API and CLI"): { sid, behavior, state } for End.DT46, a list of
-      # { sid, behavior, family, state } with `srv6: per_af`, or nil for
-      # a VRF that gives out no SID. state is show.srv6_sids's: installed,
-      # or why not, and sid is nil before the locator is known.
-      def vrf_srv6(vrf)
-        mine = rows.select { |r| r['vrf'] == vrf.to_s }
-        return nil if mine.empty?
-        list = mine.collect { |r| r.slice('sid', 'behavior', 'family', 'state') }
-        list.size == 1 && list.first['family'].nil? ? list.first.except('family') : list
+      # show.vrfs's `srv6` for one VRF: { sid, behavior, state } for its
+      # End.DT46 SID, a list of them with `family` for `srv6: per_af`, or
+      # nil when the VRF gives out none (it exports nothing). sid is nil
+      # and state `none` before the locator is known, as in show.srv6_sids.
+      def vrf_row(vrf)
+        @lock.synchronize do
+          list = (@sids.empty? ? @wanted : @sids).select { |x| !x.global && x.vrf == vrf }
+          rows = list.collect do |x|
+            h = { 'sid' => x.sid, 'behavior' => x.behavior, 'state' => x.sid ? (@state[x.sid] || 'missing') : 'none' }
+            x.afi ? h.merge('family' => { 1 => 'ipv4', 2 => 'ipv6' }[x.afi]) : h
+          end
+          next nil if rows.empty?
+          list.first.afi ? rows : rows.first
+        end
       end
 
       # The SID a VRF's route of afi is sent with, as the exporter wants
