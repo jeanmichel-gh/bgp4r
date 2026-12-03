@@ -311,19 +311,13 @@ module BGP
 
       # One row per installed prefix, or that one prefix's row. The next
       # hop is the one that went to the command, not one read back from
-      # the kernel; see +fib+. A prefix installed toward an SRv6 SID,
-      # `encap seg6`, carries `sid` too (docs/design/srv6-services.md,
-      # pull request 5); the next hop is then the BGP one and not where
-      # the packet goes.
+      # the kernel; see +fib+.
       def fib_routes(prefix = nil)
         @table.synchronize do
           f = @table.fib
           next [] unless f
           keys = prefix ? [Route.normalize(prefix)].select { |p| f.prefixes.include?(p) } : fib_prefixes
-          keys.map do |p|
-            row = { :prefix => p, :next_hop => f[p] }
-            (sid = f.sid(p)) ? row.merge(:sid => sid) : row
-          end
+          keys.map { |p| fib_row(f, p) }
         end
       end
 
@@ -517,12 +511,22 @@ module BGP
                                                                       .merge(srv6(pa))
       end
 
-      # `srv6`, on a path carrying an SRv6 L3 Service TLV and on no other:
-      # the SID a packet for the prefix goes to, as Srv6Service#to_h gives
-      # it and show.vpn's row carries it (docs/design/srv6-services.md).
-      # A global route has no label field, so its SID is what was sent,
-      # and a transposed one says `invalid` (RFC 9252 section 7). In the
-      # Adj-RIB-Out it is the SID this speaker sent.
+      # One fib_routes row. A prefix installed toward an SRv6 SID has
+      # :srv6, the best route's Srv6Service when it names that SID, which
+      # it does unless the table moved since the install; then the SID
+      # alone, since that is what the kernel was given.
+      def fib_row(f, p)
+        row = { :prefix => p, :next_hop => f[p] }
+        sid = f.sid(p) or return row
+        best = @table.best(p)
+        s = best && Srv6Service.of(best.path_attribute, [])
+        row.merge(:srv6 => s && s.sid == sid ? s.to_h : { 'sid' => sid })
+      end
+
+      # { :srv6 => ... } for a path carrying an SRv6 L3 Service TLV (RFC
+      # 9252 sections 5.3 and 5.4, the global table), and nothing for one
+      # that does not. The shape is show.vpn's, Srv6Service#to_h, read
+      # with no label field, since a global route has none (section 7).
       def srv6(pa)
         s = Srv6Service.of(pa, [])
         s ? { :srv6 => s.to_h } : {}

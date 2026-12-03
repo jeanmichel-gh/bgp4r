@@ -231,6 +231,8 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
     end
     assert_equal([['fc00:0:1:e000::', 'End.DT46', 'A', 'installed']],
                  @pe1.srv6.rows.collect { |r| r.values_at('sid', 'behavior', 'vrf', 'state') })
+    assert_equal({ 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT46', 'state' => 'installed' },
+                 @pe1.vrfs_rows.find { |x| x['name'] == 'A' }['srv6'], "show.vrfs's srv6 for VRF A")
     sid2 = JSON.parse(read('pe2', 'ip', '-j', '-6', 'route', 'show', 'fc00:0:2:e000::')).first
     assert_equal({ 'encap_type' => 'seg6local', 'action' => 'End.DT46', 'vrftable' => '100' },
                  sid2['encap'].slice('encap_type', 'action', 'vrftable'), "pe2's SID, which bgp4rd installed")
@@ -239,12 +241,11 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
     v = @pe1.vpn_rows.find { |x| x['prefix'] == '192.168.2.0/24' && x['peer'] }
     assert_equal(['fc00:12::2', [0xe0000], true], [v['next_hop'], v['labels'], v['srv6']['transposed']],
                  'transposed, the function in the label (RFC 9252 section 4)')
-    # pe2's own row for that route says what pe1 just read, beside the
-    # VRF's label, and its VRF names the SID (routescope, 2026-12-02).
+    # pe2's own row of that route carries the SID it sent, as pe1 read
+    # it, beside the VRF's MPLS label.
     own = @pe2.vpn_rows.find { |x| x['prefix'] == '192.168.2.0/24' && x['peer'].nil? }
-    assert_equal([[24_000], v['srv6']], own.values_at('labels', 'srv6'))
-    assert_equal({ 'sid' => 'fc00:0:2:e000::', 'behavior' => 'End.DT46', 'state' => 'installed' },
-                 @pe2.vrfs_rows.first['srv6'])
+    assert_equal(v['srv6'], own['srv6'], "pe2's own row and pe1's received row name one SID")
+    assert_equal([24_000], own['labels'], "the own row keeps the VRF's MPLS label")
     assert(ping('192.168.2.2'), 'IPv4 from ce1 to ce2')
     assert(ping('-6', '2001:db8:2::2'), 'IPv6 from ce1 to ce2')
   end
@@ -289,12 +290,17 @@ class TestBgpSrv6PeNetns < Test::Unit::TestCase
                  'End.DT4, the function after VRF A\'s')
     r6 = fib6.call('pe1').find { |r| r['dst'] == '2001:db8:ff::2' }
     assert_equal(['fc00:0:2:e002::'], r6['encap']['segs'], 'End.DT6')
-    # And the views name the SID the kernel route goes to.
-    view = @pe1.rib.view
-    assert_equal(r4['encap']['segs'], [view.fib_routes('10.255.0.2/32').first[:sid]], 'show.fib')
-    assert_equal(r4['encap']['segs'], [view.routes('10.255.0.2/32').first[:srv6]['sid']], 'show.routes')
     assert_equal([['fc00:0:1:e001::', 'End.DT4', 'global', 'installed'], ['fc00:0:1:e002::', 'End.DT6', 'global', 'installed']],
                  @pe1.srv6.rows.select { |x| x['vrf'] == 'global' }.collect { |x| x.values_at('sid', 'behavior', 'vrf', 'state') })
+    # show.routes and show.fib name the SID the kernel has, and pe2's own
+    # row of its loopback the SID it sent.
+    v1, v2 = BGP::Daemon::Views.new(@pe1), BGP::Daemon::Views.new(@pe2)
+    got = v1.routes('prefix' => '10.255.0.2/32')[:rows].first[:srv6]
+    assert_equal(['fc00:0:2:e001::', 'End.DT4'], got.values_at('sid', 'behavior'), "pe1's show.routes")
+    assert_equal(got, v1.fib('prefix' => '10.255.0.2/32')[:rows].first[:srv6], "pe1's show.fib")
+    assert_equal(got, v2.routes('prefix' => '10.255.0.2/32')[:rows].first[:srv6], "pe2's own row")
+    assert_equal(got, v2.adj_out('peer' => '127.0.0.1', 'prefix' => '10.255.0.2/32')[:rows].first[:srv6],
+                 "pe2's show.adj_out, what went out")
     assert(ns('pe1', 'ping', '-c', '2', '-W', '1', '-i', '0.2', '-I', '10.255.0.1', '10.255.0.2'), 'IPv4 loopbacks')
     assert(ns('pe1', 'ping', '-6', '-c', '2', '-W', '1', '-i', '0.2', '-I', '2001:db8:ff::1', '2001:db8:ff::2'), 'IPv6 loopbacks')
     # Section 5: the locator unroutable, the routes come out; back, in.
