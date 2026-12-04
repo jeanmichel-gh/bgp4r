@@ -27,7 +27,8 @@ require 'test/functional/lab/lab_helper'
 # An ATTR_SET from bgp4r carried through a real router. RFC 6368
 # attribute 128, no Docker.
 #
-# **This is the only lab test here that runs a router in the middle**,
+# **This was the first lab test here that runs a router in the middle**
+# (evpn_srv6_gobgp_test.rb is the second),
 # and the reason is what the attribute is for. RFC 6368 section 5 exists
 # so a customer's path attributes survive the provider network: the set
 # is an optional transitive attribute, so a provider router that does not
