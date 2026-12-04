@@ -1,7 +1,8 @@
 # EVPN in bgp4rd over SRv6
 
-Status: draft for the owner, 2026-12-03. Spec only: nothing here is
-built. Eight questions at the end, each with a recommended answer.
+Status: approved by the owner on 2026-12-04 (bgp4r #453), its eight
+questions taking the recommended answers. Nothing here is built yet;
+pull request 0, vtep4r's SRv6 edge, comes first.
 
 This is the rest of RFC 9252 after `docs/design/srv6-services.md`, which
 built BGP services over SRv6 for L3VPN and the global table (bgp4r #434
@@ -245,7 +246,8 @@ and the API bgp4rd drives (`vni.add`, `vni.labels`, `mac.add`,
 
 ## Decisions
 
-Each is the draft's choice. The owner may change any (questions).
+Each was the draft's choice, and the owner approved all seven on
+2026-12-04.
 
 ### 1. The data plane is vtep4rd, with an SRv6 edge
 
@@ -474,6 +476,9 @@ On `evpn-srv6-ruby`:
 - The kernel as data plane, unless a kernel gains End.DT2U and End.DT2M.
 
 ## Questions for the owner
+
+Answered on 2026-12-04: the owner approved the spec, so each question
+takes its recommended answer.
 
 1. **vtep4rd as the SRv6 data plane** (decision 1), rather than the
    kernel's End.DX2 into a Linux bridge plus a user-space ingress.
