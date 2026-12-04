@@ -308,7 +308,10 @@ module BGP
     end
 
     # Two addresses for the PIM trees, one for ingress replication,
-    # octets otherwise. **The five types named since RFC 6514 print
+    # octets otherwise. Ingress replication's is "the unicast tunnel
+    # endpoint IP address of the local PE" (RFC 6514 section 5), and an
+    # IPv6 one when the next hop is IPv6 (RFC 6515 section 4.2), as an
+    # SRv6 EVPN PE's is: 4 octets or 16. **The five types named since RFC 6514 print
     # hex**, because none of their shapes has been read here: RFC 7524,
     # RFC 8556, RFC 9574 and RFC 10018 are not in hand, and inventing a
     # shape would print a confident wrong answer where hex is honest.
@@ -317,7 +320,7 @@ module BGP
       when PIM_SSM, PIM_SM, BIDIR_PIM
         @identifier.size == 8 ? ip(0) + ' -> ' + ip(4) : hex
       when INGRESS_REPLICATION
-        @identifier.size == 4 ? ip(0) : hex
+        endpoint || hex
       else
         hex
       end
@@ -328,10 +331,16 @@ module BGP
       when PIM_SSM, PIM_SM, BIDIR_PIM
         @identifier.size == 8 ? [ip(0), ip(4)] : hex
       when INGRESS_REPLICATION
-        @identifier.size == 4 ? ip(0) : hex
+        endpoint || hex
       else
         hex
       end
+    end
+
+    # The ingress replication endpoint, IPv4 or IPv6, or nil for another
+    # width.
+    def endpoint
+      [4, 16].include?(@identifier.size) ? IPAddr.new_ntoh(@identifier).to_s : nil
     end
 
     def ip(offset)

@@ -154,6 +154,8 @@ TEXT
 
       # Builds the Speaker, the Views and the Api and starts all three.
       # Answers nil and prints the reason on anything a person can fix.
+      # opts[:ip_runner] is the Speaker's, so a test runs the daemon's
+      # `ip` against a fake kernel; nil runs `ip`.
       def build(config, opts = {})
         # The mark is checked here so a typo in it is said at start-up,
         # and not on the first route somebody makes by hand.
@@ -161,7 +163,7 @@ TEXT
         # The same logger the Api and the Candidate get, so every line
         # this process writes goes through one callable: the sessions'
         # and the table's as much as the daemon's own.
-        @speaker = Speaker.new(config, :logger => @logger)
+        @speaker = Speaker.new(config, { :logger => @logger, :ip_runner => opts[:ip_runner] }.compact)
         @views   = Views.new(@speaker, :log => @log_ring)
         # The candidate is built here rather than left to `Api#candidate`
         # so that it carries the logger and so that `--config`'s path is

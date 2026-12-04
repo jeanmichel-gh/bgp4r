@@ -76,6 +76,16 @@ module BGP
     # and End.DT6 with the legacy `table 254`, which the spec named, is
     # taken and decapsulates but the reply is lost, where `vrftable 254`
     # pings both ways. The kernel reads table 254 back as "main".
+    #
+    # **EVPN over SRv6** (docs/design/evpn-srv6.md, decisions 2 and 4): two
+    # SIDs per MAC-VRF of `encapsulation: srv6`, End.DT2U for unicast and
+    # End.DT2M for BUM (RFC 8986 sections 4.11 and 4.12), after the VRFs'
+    # and the global table's, so the SIDs a PE gives out today do not
+    # move when a MAC-VRF is added. The kernel has neither behaviour
+    # (measured, Linux 7.0), so each goes in the local table, `ip -6 route
+    # replace local SID dev lo proto bgp`, and vtep4rd's raw socket of
+    # Next Header 143 reads what the kernel hands up. A local route needs
+    # no VRF, so net.vrf.strict_mode does not hold it back.
     class Srv6
 
       KIND = BGP::Events.register_kind(:srv6)
@@ -94,7 +104,11 @@ module BGP
       # family it serves (nil for both), its function and behaviour name,
       # and the address once the locator is known.
       # global is true for a global table SID, whose vrf is main_vrf.
-      Sid = Struct.new(:vrf, :table, :afi, :function, :behavior, :sid, :global)
+      # vni and kind are a MAC-VRF's, kind :unicast or :bum; vrf and table
+      # are then nil.
+      Sid = Struct.new(:vrf, :table, :afi, :function, :behavior, :sid, :global, :vni, :kind) do
+        def local? ; !vni.nil? ; end
+      end
 
       attr_reader :encap, :transposition, :next_hop, :functions, :locator
 
@@ -115,6 +129,27 @@ module BGP
         info = BGP::Prefix_sid::Srv6_sid_information.new(sid, s['behavior'],
           BGP::Prefix_sid::Srv6_sid_structure.new(block, node, function, argument, tl, to))
         [BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l3_service.new(info)), label]
+      end
+
+      # The same for an EVPN route (RFC 9252 section 6): an SRv6 L2 Service
+      # TLV, and the 24-bit value of Label1 or the PMSI label. Transposed,
+      # the function goes at the top of the 24 bits, as prefix_sid puts it
+      # at the top of 20 (docs/design/evpn-srv6.md, decision 5: function
+      # 0xe001 gives 0xe00100); otherwise the field is Implicit NULL in
+      # the high 20 bits, 0x000030 (section 6.2).
+      IMPLICIT_NULL_24 = 0x000030
+
+      def self.l2_prefix_sid(s, transposed)
+        block, node, function, argument = s['structure']
+        if transposed
+          sid, field = BGP::Srv6.transpose(s['sid'], block + node, function, width: 24)
+          tl, to = function, block + node
+        else
+          sid, field, tl, to = s['sid'], IMPLICIT_NULL_24, 0, 0
+        end
+        info = BGP::Prefix_sid::Srv6_sid_information.new(sid, s['behavior'],
+          BGP::Prefix_sid::Srv6_sid_structure.new(block, node, function, argument, tl, to))
+        [BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l2_service.new(info)), field]
       end
 
       # The IPv6 next hop of an SRv6 route (RFC 9252 section 5), of these
@@ -229,6 +264,31 @@ module BGP
         list
       end
 
+      # The MAC-VRFs of `encapsulation: srv6`: two SIDs each, after every
+      # SID already planned. Called once, before start, when the MAC-VRFs
+      # are built after the VRFs. With the locator known already, a static
+      # one, the functions are given out again, in the same order, so the
+      # VRFs' do not move.
+      def add_macvrfs(macvrfs)
+        @lock.synchronize do
+          macvrfs.select(&:srv6?).each do |m|
+            @wanted << Sid.new(nil, nil, nil, nil, 'End.DT2U', nil, false, m.vni, :unicast)
+            @wanted << Sid.new(nil, nil, nil, nil, 'End.DT2M', nil, false, m.vni, :bum)
+          end
+          set_locator(@locator, @source) if @locator
+        end
+        self
+      end
+
+      # A MAC-VRF's two SIDs as sid_for answers each, { 'unicast' =>,
+      # 'bum' => }, or nil until both are installed.
+      def macvrf_sids(vni)
+        @lock.synchronize do
+          u, b = %i[unicast bum].collect { |k| answer(@sids.find { |x| x.vni == vni && x.kind == k }) }
+          u && b ? { 'unicast' => u, 'bum' => b } : nil
+        end
+      end
+
       # True when the global table of afi has a SID configured.
       def global?(afi) ; !!@global[afi == 1 ? 'ipv4' : 'ipv6'] ; end
 
@@ -257,7 +317,7 @@ module BGP
         @thread&.join(2)
         @thread&.kill
         @lock.synchronize do
-          @sids.each { |s| run(['ip', '-6', 'route', 'del', s.sid, 'proto', PROTO]) if @state[s.sid] == 'installed' }
+          @sids.each { |s| remove(s) if @state[s.sid] == 'installed' }
           @state.clear
         end
         self
@@ -277,9 +337,10 @@ module BGP
         @lock.synchronize do
           list = @sids.empty? ? @wanted : @sids
           list.collect do |s|
-            { 'sid' => s.sid, 'function' => s.function, 'behavior' => s.behavior, 'vrf' => s.global ? 'global' : s.vrf,
-              'table' => s.table, 'family' => { 1 => 'ipv4', 2 => 'ipv6' }[s.afi],
-              'state' => s.sid ? (@state[s.sid] || 'missing') : 'none', 'error' => s.sid ? nil : @error }
+            row = { 'sid' => s.sid, 'function' => s.function, 'behavior' => s.behavior, 'vrf' => s.global ? 'global' : s.vrf,
+                    'table' => s.table, 'family' => { 1 => 'ipv4', 2 => 'ipv6' }[s.afi],
+                    'state' => s.sid ? (@state[s.sid] || 'missing') : 'none', 'error' => s.sid ? nil : @error }
+            s.local? ? row.merge('macvrf' => s.vni) : row
           end
         end
       end
@@ -301,7 +362,7 @@ module BGP
       # argument] }, or nil when there is none installed.
       def sid_for(vrf, afi)
         @lock.synchronize do
-          s = @sids.find { |x| !x.global && x.vrf == vrf && (x.afi.nil? || x.afi == afi) }
+          s = @sids.find { |x| !x.global && !x.local? && x.vrf == vrf && (x.afi.nil? || x.afi == afi) }
           answer(s)
         end
       end
@@ -330,52 +391,95 @@ module BGP
 
       # True when a SID's state changed. Lock held; the caller tells the
       # listeners once it is released.
+      # A MAC-VRF's SID is a local route and needs no VRF, so strict mode
+      # holds back only the vrftable SIDs.
       def sync_unlocked
         return false if @sids.empty?
-        strict = run(['sysctl', '-n', 'net.vrf.strict_mode'])
-        if strict.ok? && strict.output.strip != '1'
+        before = @state.dup
+        was = @error
+        vrf_sids = @sids.reject(&:local?)
+        strict = vrf_sids.empty? ? nil : run(['sysctl', '-n', 'net.vrf.strict_mode'])
+        blocked = strict && strict.ok? && strict.output.strip != '1'
+        if blocked
           why = 'net.vrf.strict_mode is 0: vrftable needs it 1 (the lab sets it)'
-          @sids.each { |s| @state[s.sid] = why }
+          vrf_sids.each { |s| @state[s.sid] = why }
           note(:warn, why) unless @error == why
-          was, @error = @error, why
-          return was != why
+          @error = why
+        else
+          @error = nil
         end
         have = kernel_sids
-        before = @state.dup
-        @sids.each do |s|
-          if have[s.sid] == [s.behavior, s.table.to_s, s.vrf]
+        (blocked ? @sids.select(&:local?) : @sids).each do |s|
+          if have[s.sid] == expected(s)
             @state[s.sid] = 'installed'
             next
           end
-          r = run(['ip', '-6', 'route', 'replace', s.sid, 'encap', 'seg6local', 'action', s.behavior,
-                   'vrftable', s.table.to_s, 'dev', s.vrf, 'proto', PROTO])
+          r = run(install_argv(s))
           @state[s.sid] = r.ok? ? 'installed' : "the kernel refused it: #{r.output.strip}"
-          note(r.ok? ? :info : :warn, "SID #{s.sid} #{s.behavior} for VRF #{s.vrf}: #{@state[s.sid]}")
+          note(r.ok? ? :info : :warn, "SID #{s.sid} #{s.behavior} for #{owner(s)}: #{@state[s.sid]}")
         end
-        @error = nil
-        before != @state
+        before != @state || was != @error
+      end
+
+      # What kernel_sids answers for s when the kernel holds it.
+      def expected(s)
+        s.local? ? ['local', nil, 'lo'] : [s.behavior, s.table.to_s, s.vrf]
+      end
+
+      def install_argv(s)
+        return ['ip', '-6', 'route', 'replace', 'local', s.sid, 'dev', 'lo', 'proto', PROTO] if s.local?
+        ['ip', '-6', 'route', 'replace', s.sid, 'encap', 'seg6local', 'action', s.behavior,
+         'vrftable', s.table.to_s, 'dev', s.vrf, 'proto', PROTO]
+      end
+
+      def remove(s)
+        return run(['ip', '-6', 'route', 'del', 'local', s.sid, 'dev', 'lo', 'proto', PROTO]) if s.local?
+        run(['ip', '-6', 'route', 'del', s.sid, 'proto', PROTO])
+      end
+
+      def owner(s)
+        s.local? ? "MAC-VRF #{s.vni}" : "VRF #{s.vrf}"
       end
 
       # bgp4rd's seg6local routes: sid => [action, vrftable, dev], from
       # `ip -j -6 route show proto bgp` (iproute2 6.19, measured):
       # {"dst":"fc00::e000","encap":{"encap_type":"seg6local",
-      # "action":"End.DT46","vrftable":"100"},"dev":"A",...}.
+      # "action":"End.DT46","vrftable":"100"},"dev":"A",...}. And its
+      # local routes, the MAC-VRFs' SIDs: sid => ['local', nil, dev], from
+      # `ip -j -6 route show table local proto bgp`, which answers
+      # {"type":"local","dst":"fc00:0:1:e002::","dev":"lo",...} (measured,
+      # iproute2 6.19, kernel 7.0).
       # The names `ip` gives the reserved tables, as rt_tables has them:
       # vrftable 254 reads back as "main" (measured, iproute2 6.19).
       TABLE_NAMES = { 'main' => '254', 'local' => '255', 'default' => '253' }.freeze
 
       def kernel_sids
         require 'json'
-        r = run(['ip', '-j', '-6', 'route', 'show', 'proto', PROTO])
-        return {} unless r.ok?
-        Array(JSON.parse(r.output)).each_with_object({}) do |route, h|
-          e = route['encap'] || {}
-          next unless e['encap_type'] == 'seg6local'
-          table = TABLE_NAMES.fetch(e['vrftable'].to_s, e['vrftable'].to_s)
-          h[IPAddr.new(route['dst'].to_s.split('/').first).to_s] = [e['action'], table, route['dev']]
+        h = {}
+        unless @sids.all?(&:local?)
+          r = run(['ip', '-j', '-6', 'route', 'show', 'proto', PROTO])
+          routes(r).each do |route|
+            e = route['encap'] || {}
+            next unless e['encap_type'] == 'seg6local'
+            table = TABLE_NAMES.fetch(e['vrftable'].to_s, e['vrftable'].to_s)
+            h[address(route)] = [e['action'], table, route['dev']]
+          end
         end
+        if @sids.any?(&:local?)
+          r = run(['ip', '-j', '-6', 'route', 'show', 'table', 'local', 'proto', PROTO])
+          routes(r).each { |route| h[address(route)] = ['local', nil, route['dev']] if route['type'] == 'local' }
+        end
+        h
       rescue JSON::ParserError, IPAddr::Error
         {}
+      end
+
+      def routes(r)
+        r.ok? ? Array(JSON.parse(r.output)) : []
+      end
+
+      def address(route)
+        IPAddr.new(route['dst'].to_s.split('/').first).to_s
       end
 
       # The locator is known, or has changed: give out the functions.
@@ -409,7 +513,8 @@ module BGP
           w.dup.tap { |s| s.function = f ; s.sid = Srv6.sid(loc, f) }
         end
         (old.collect(&:sid) - @sids.collect(&:sid)).each do |gone|
-          run(['ip', '-6', 'route', 'del', gone, 'proto', PROTO]) if @state.delete(gone) == 'installed'
+          was = old.find { |x| x.sid == gone }
+          remove(was) if @state.delete(gone) == 'installed'
         end
         @error = nil
         note(:info, "srv6: locator #{loc['prefix']} (#{source}), #{@sids.size} SID(s)")

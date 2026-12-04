@@ -576,6 +576,17 @@ module Features
       :lab   => %w[srv6_vrf_netns_test srv6_pe_netns_test srv6_labs_topology_test],
     },
 
+    'evpn-srv6' => {
+      :area  => 'routing',
+      :about => 'EVPN over SRv6: the SID from the L2 Service TLV in a 24-bit field, section 7 and resolvability, two SIDs per SRv6 MAC-VRF as local routes, vtep4rd driven with SIDs, routes sent only to an srv6 neighbor',
+      :rfc   => 'RFC 9252 sections 6, 6.2, 6.3 and 7; RFC 8986 sections 4.11, 4.12 and 5.3; RFC 6514 section 5; RFC 6515 section 4.2',
+      :doc   => 'docs/design/evpn-srv6.md',
+      :unit  => %w[rib/srv6_service_test rib/evpn_table_test rib/macvrf_test rib/macvrfs_test daemon/srv6_test
+                   daemon/evpn_exporter_test path_attributes/pmsi_tunnel_test],
+      :functional => %w[evpn_daemon_test],
+      :lab   => %w[evpn_srv6_netns_test],
+    },
+
     'vrfs' => {
       :area  => 'routing',
       :about => "A PE's VRFs: import by Route Target, the mpls and gre transports, VRF routes in the kernel, export with a label per VRF, IPv6 over an IPv4 core, CEs by eBGP",

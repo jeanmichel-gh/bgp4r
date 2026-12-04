@@ -45,6 +45,17 @@ module BGP
     # (decision 6, RFC 8365 section 5.1.3: without one "either MPLS
     # encapsulation or a statically configured encapsulation is assumed").
     #
+    # **Over SRv6** (docs/design/evpn-srv6.md, "Exporting"): the next hop,
+    # type 3's Originating Router's IP and its PMSI Tunnel Identifier are
+    # the PE's IPv6 address (`srv6: next_hop`, else local_address); Label1
+    # and the PMSI label are the 24-bit field Srv6.l2_prefix_sid gives,
+    # the function transposed or 0x000030; a Prefix-SID carries the SRv6
+    # L2 Service TLV, End.DT2U on type 2 and End.DT2M on type 3 (RFC 9252
+    # sections 6.2 and 6.3); and there is no Encapsulation community
+    # (decision 6). These go only to a neighbor with `srv6: true`, the
+    # per-neighbor control of section 3.2.1: there is no label to fall
+    # back to.
+    #
     # The next hop is local_address. EVPN routes go to every established
     # session whose two OPENs carried AFI 25 / SAFI 70 (Exporting, step 4).
     #
@@ -89,9 +100,10 @@ module BGP
       def size ; @lock.synchronize { @sent.size } ; end
 
       # How many routes peer was sent: all of them, to a session that
-      # negotiated EVPN.
+      # negotiated EVPN, less the SRv6 ones for a neighbor without srv6.
       def sent_count(peer)
-        ok?(peer) ? size : 0
+        return 0 unless ok?(peer)
+        @lock.synchronize { @sent.values.count { |s| for_peer?(peer, s.export) } }
       end
 
       # What this PE sends, as show.evpn rows with peer nil and reason
@@ -101,16 +113,23 @@ module BGP
         @lock.synchronize do
           @sent.values.collect do |s|
             e = s.export
+            here = srv6?(e) ? srv6_address.to_s : nh
             { 'rd' => e.rd, 'route_type' => e.route_type, 'eth_tag' => 0, 'mac' => e.mac, 'ip' => nil,
-              'originator' => nh, 'esi' => (e.route_type == 2 ? '00:00:00:00:00:00:00:00:00:00' : nil),
-              'vni' => (mpls?(e) ? nil : e.vni), 'label' => (e.label if mpls?(e)),
-              'path_id' => nil, 'peer' => nil, 'next_hop' => nh,
-              'route_targets' => e.route_targets, 'encap' => (mpls?(e) ? nil : 'VXLAN'), 'seq' => e.seq,
+              'originator' => here, 'esi' => (e.route_type == 2 ? '00:00:00:00:00:00:00:00:00:00' : nil),
+              'vni' => (mpls?(e) || srv6?(e) ? nil : e.vni), 'label' => (e.label if mpls?(e)),
+              'path_id' => nil, 'peer' => nil, 'next_hop' => here,
+              'route_targets' => e.route_targets, 'encap' => (mpls?(e) || srv6?(e) ? nil : 'VXLAN'), 'seq' => e.seq,
               'sticky' => (e.route_type == 2 ? false : nil),
-              'pmsi' => (e.route_type == 3 ? { 'type' => 'ingress_replication', 'id' => nh } : nil),
+              'pmsi' => (e.route_type == 3 ? { 'type' => 'ingress_replication', 'id' => here } : nil),
               'as_path' => '', 'origin' => 0, 'local_pref' => 100, 'med' => nil, 'originator_id' => nil,
               'cluster_list' => [], 'best' => true, 'reason' => 'local',
-              'since' => s.since.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ') }
+              'since' => s.since.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ') }.tap do |r|
+              # What the far PE reads, as a received row's srv6.
+              if srv6?(e)
+                psid, field = l2(e)
+                r['srv6'] = BGP::Rib::Srv6Service.of(BGP::Path_attribute.new(psid), [field], l2: true).to_h
+              end
+            end
           end
         end
       end
@@ -124,8 +143,8 @@ module BGP
           mp = BGP::Mp_unreach.new(:afi => 25, :safi => 70, :nlris => c.collect { |e| nlri(e) })
           list << BGP::Update.new(BGP::Path_attribute.new(mp))
         end
-        nh = next_hop(peer)
         announced.group_by { |e| [e.vni, e.route_type, e.seq, e.encapsulation] }.each_value do |es|
+          nh = srv6?(es.first) ? srv6_address.to_s : next_hop(peer)
           es.each_slice(PER_UPDATE) do |c|
             list << BGP::Update.new(path_attribute(peer, nh, c))
           end
@@ -139,12 +158,32 @@ module BGP
         e.encapsulation == 'mpls'
       end
 
+      def srv6?(e)
+        e.encapsulation == 'srv6'
+      end
+
+      # An SRv6 route goes only to a neighbor with srv6: true.
+      def for_peer?(peer, e)
+        !srv6?(e) || (peer.respond_to?(:srv6?) && peer.srv6?)
+      end
+
+      # The Prefix-SID and the 24-bit field of an SRv6 export.
+      def l2(e)
+        Srv6.l2_prefix_sid(e.srv6, @speaker.srv6.transposition)
+      end
+
+      def srv6_address
+        @speaker.evpn_srv6_address
+      end
+
       def ok?(peer)
         peer.established? && BGP::Rib::EvpnTable.negotiated?(peer.session_info)
       end
 
       def send_to(peer, announced, withdrawn)
         return unless ok?(peer)
+        announced = announced.select { |e| for_peer?(peer, e) }
+        withdrawn = withdrawn.select { |e| for_peer?(peer, e) }
         return if announced.empty? && withdrawn.empty?
         updates(peer, announced, withdrawn).each { |u| peer.send_message(u) }
       rescue StandardError => e
@@ -159,11 +198,16 @@ module BGP
 
       def nlri(e)
         if e.route_type == 3
-          { :inclusive_multicast => { :rd => rd(e.rd), :ethernet_tag_id => 0, :ip => originator } }
+          ip = srv6?(e) ? srv6_address.to_s : originator
+          { :inclusive_multicast => { :rd => rd(e.rd), :ethernet_tag_id => 0, :ip => ip } }
         else
           # Over MPLS, the label in the high 20 bits and the bottom of stack
-          # bit set, as BGP::Label writes a label by default.
-          l1 = mpls?(e) ? { :label => e.label } : label1(e.vni)
+          # bit set, as BGP::Label writes a label by default. Over SRv6, the
+          # whole 24-bit field, as for a VNI.
+          l1 = if mpls?(e) then { :label => e.label }
+               elsif srv6?(e) then label1(l2(e)[1])
+               else label1(e.vni)
+               end
           { :mac_ip_advertisement => { :rd => rd(e.rd), :ethernet_tag_id => 0, :mac => e.mac,
                                        :label1 => l1 } }
         end
@@ -177,13 +221,19 @@ module BGP
         attrs << BGP::Local_pref.new(100) unless peer.ebgp?
         attrs << BGP::Mp_reach.new(:afi => 25, :safi => 70, :nexthop => [nh], :nlris => exports.collect { |x| nlri(x) })
         ecs = e.route_targets.collect { |t| BGP::Route_target.new(*rd(t)) }
-        ecs << BGP::Encapsulation.new(:vxlan) unless mpls?(e)
+        ecs << BGP::Encapsulation.new(:vxlan) unless mpls?(e) || srv6?(e)
         ecs << BGP::Mac_mobility.new(sequence: e.seq) if e.route_type == 2 && e.seq
         attrs << BGP::Extended_communities.new(*ecs)
+        psid, field = l2(e) if srv6?(e)
         if e.route_type == 3
-          label = mpls?(e) ? { :label => e.label } : { :label_bits => e.vni }
-          attrs << BGP::Pmsi_tunnel.new(:tunnel_type => :ingress_replication, :identifier => originator, **label)
+          label = if mpls?(e) then { :label => e.label }
+                  elsif srv6?(e) then { :label_bits => field }
+                  else { :label_bits => e.vni }
+                  end
+          id = srv6?(e) ? srv6_address.to_s : originator
+          attrs << BGP::Pmsi_tunnel.new(:tunnel_type => :ingress_replication, :identifier => id, **label)
         end
+        attrs << psid if psid
         BGP::Path_attribute.new(*attrs)
       end
 

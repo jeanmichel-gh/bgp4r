@@ -801,8 +801,9 @@ class TestBgpGen < Test::Unit::TestCase
     r['large_communities'] = pa[:large_communities].large_communities.split if pa[:large_communities]
     if (t = pa[:pmsi_tunnel])
       t = t.to_hash[:pmsi_tunnel]
+      # An ingress replication endpoint hashes as an address, IPv4 or
+      # IPv6 (Pmsi_tunnel, RFC 6515 section 4.2).
       id = t[:identifier]
-      id = IPAddr.new_ntoh([id].pack('H*')).to_s unless id.include?('.')
       r['pmsi'] = { 'tunnel_type' => t[:tunnel_type].to_s, 'label' => t[:label], 'identifier' => id }
     end
     r

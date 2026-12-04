@@ -160,4 +160,40 @@ class TestBgpRibSrv6Service < Test::Unit::TestCase
     assert_equal('fc00:0:2::', s.sid)
     assert_match(/Transposition Length/, s.to_h['invalid'])
   end
+
+  # EVPN over SRv6 (RFC 9252 section 6): the L2 Service TLV, and a
+  # 24-bit field. docs/design/evpn-srv6.md, decision 5: the function at
+  # the top of the 24 bits, so 0xe00100 is function 0xe001.
+
+  def l2(i) ; BGP::Prefix_sid::Srv6_l2_service.new(i) ; end
+
+  def test_an_l2_service_takes_its_bits_from_the_24_bit_field
+    s = BGP::Rib::Srv6Service.of(pa(l2(info('fc00:0:2::', 'End.DT2U'))), [0xe00100], l2: true)
+    assert_equal(['fc00:0:2:e001::', 23, true], [s.sid, s.behavior, s.transposed])
+    assert_nil(s.invalid)
+    assert_nil(BGP::Rib::Srv6Service.of(pa(l2(info)), [0xe00100]), 'an L3 reader does not read an L2 TLV')
+    assert_nil(BGP::Rib::Srv6Service.of(pa(l3(info)), [0xe00100], l2: true), 'nor the other way round')
+  end
+
+  # Section 6: "the Transposition Length MUST be less than or equal to
+  # 24", where section 3.2.1 says 20 for a label of RFC 8277.
+  def test_an_l2_transposition_length_over_24_is_invalid
+    st = ->(tl) { info('fc00:0:2::', 'End.DT2M', [32, 16, 32, 0, tl, 48]) }
+    assert_nil(BGP::Rib::Srv6Service.of(pa(l2(st.call(24))), [0xe00100], l2: true).invalid)
+    assert_match(/Transposition Length of 25, more than 24/,
+                 BGP::Rib::Srv6Service.of(pa(l2(st.call(25))), [0xe00100], l2: true).invalid)
+    assert_match(/no SID Information/, BGP::Rib::Srv6Service.of(pa(BGP::Prefix_sid::Srv6_l2_service.new), [0], l2: true).invalid)
+  end
+
+  # A received EVPN route reads its whole 24-bit field: Label1 for type
+  # 2, the PMSI label for type 3.
+  def test_an_evpn_route_reads_its_sid
+    nlri = { :mac_ip_advertisement => { :rd => [1, 1], :ethernet_tag_id => 0, :mac => '02:00:00:00:01:02',
+                                        :label1 => { :label => 0xe0010, :exp => 0, :bottom => 0 } } }
+    mp = BGP::Mp_reach.new(:afi => 25, :safi => 70, :nexthop => ['fc00:0:2::1'], :nlris => [nlri])
+    u = BGP::Update.new(BGP::Update.new(BGP::Path_attribute.new(BGP::Origin.new(0), BGP::As_path.new, mp,
+                                                                BGP::Prefix_sid.new(l2(info('fc00:0:2::', 'End.DT2U'))))).encode)
+    v = BGP::Rib::PeerAdapter.evpn_operations(u, PEER).first.last
+    assert_equal('fc00:0:2:e001::', v.srv6.sid)
+  end
 end

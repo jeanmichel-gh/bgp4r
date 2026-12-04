@@ -41,6 +41,20 @@ class TestPmsiTunnel < Test::Unit::TestCase
     assert a.is_transitive?
   end
 
+  # RFC 6514 section 5 and RFC 6515 section 4.2: an IPv6 endpoint, as an
+  # SRv6 EVPN PE sends (bgp4r docs/design/evpn-srv6.md). It read as hex
+  # before, which put octets where an address was read.
+  def test_ingress_replication_to_an_ipv6_endpoint
+    a = Pmsi_tunnel.new(:ingress_replication, 'fc00:0:2::1', :label_bits => 0xe00400)
+    assert_equal 'c016150006e00400' + 'fc000000000200000000000000000001', a.to_shex
+    assert_equal 'fc00:0:2::1', a.to_hash[:pmsi_tunnel][:identifier]
+    assert_match(/ingress_replication: fc00:0:2::1,/, a.to_s)
+    assert_equal a.encode, Pmsi_tunnel.new(a.to_hash[:pmsi_tunnel]).encode
+    assert_equal 'c0160d0006000000' + '0102030405060708', Pmsi_tunnel.new(:ingress_replication, '0102030405060708').to_shex,
+                 'eight octets are not an address and stay hex'
+    assert_equal '0102030405060708', Pmsi_tunnel.new(:ingress_replication, '0102030405060708').to_hash[:pmsi_tunnel][:identifier]
+  end
+
   def test_pim_ssm_and_leaf_info_required
     a = Pmsi_tunnel.new(:pim_ssm, ['10.0.0.1', '232.1.1.1'], :leaf_info_required => true)
     assert_equal 'c0160d01030000000a000001e8010101', a.to_shex

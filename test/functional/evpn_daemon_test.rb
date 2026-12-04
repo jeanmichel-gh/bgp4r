@@ -56,7 +56,7 @@ class BGP_Evpn_Daemon_Functional_Test < Test::Unit::TestCase
   # lines, show.vnis and show.macs answered from its tables, and every
   # other request recorded and applied. One VNI, 100, in evpn mode.
   class FakeVtep
-    attr_reader :orders, :flood, :macs, :labels, :flood_labels
+    attr_reader :orders, :flood, :macs, :labels, :flood_labels, :sids, :flood_sids
 
     # encap: nil answers as a vtep4rd from before EVPN over MPLS; 'mpls'
     # as vtep4r's docs/mpls.md, with its labels and flood_labels.
@@ -65,6 +65,8 @@ class BGP_Evpn_Daemon_Functional_Test < Test::Unit::TestCase
       @encap = encap
       @labels = nil
       @flood_labels = {}
+      @sids = nil
+      @flood_sids = {}
       @orders = Queue.new
       @flood = []
       @macs = {}
@@ -115,7 +117,8 @@ class BGP_Evpn_Daemon_Functional_Test < Test::Unit::TestCase
         case method
         when 'show.vnis'
           row = { 'vni' => 100, 'mode' => 'evpn', 'remote_vteps' => @flood.dup }
-          row.merge!('encap' => @encap, 'labels' => @labels, 'flood_labels' => @flood_labels.dup) if @encap
+          row.merge!('encap' => @encap, 'labels' => @labels, 'flood_labels' => @flood_labels.dup) if @encap == 'mpls'
+          row.merge!('encap' => @encap, 'sids' => @sids, 'flood_sids' => @flood_sids.dup) if @encap == 'srv6'
           [row]
         when 'show.macs' then @macs.values.collect(&:dup)
         else
@@ -124,13 +127,17 @@ class BGP_Evpn_Daemon_Functional_Test < Test::Unit::TestCase
           when 'vni.flood.add'
             @flood |= [p['vtep']]
             @flood_labels[p['vtep']] = p['label'] if p['label']
+            @flood_sids[p['vtep']] = p['sid'] if p['sid']
           when 'vni.flood.del'
             @flood -= [p['vtep']]
             @flood_labels.delete(p['vtep'])
+            @flood_sids.delete(p['vtep'])
           when 'vni.labels' then @labels = { 'unicast' => p['unicast'], 'bum' => p['bum'] }
+          when 'vni.sids' then @sids = { 'unicast' => p['unicast'], 'bum' => p['bum'] }
           when 'mac.add'
             @macs[p['mac']] = { 'mac' => p['mac'], 'type' => 'remote', 'vtep' => p['vtep'], 'origin' => 'api', 'seq' => p['seq'] }
             @macs[p['mac']]['label'] = p['label'] if p['label']
+            @macs[p['mac']]['sid'] = p['sid'] if p['sid']
           when 'mac.del' then @macs.delete(p['mac'])
           end
           {}
@@ -139,14 +146,19 @@ class BGP_Evpn_Daemon_Functional_Test < Test::Unit::TestCase
     end
   end
 
-  def daemon(caps, extra = {})
+  # opts[:neighbor]: more keys for the one neighbor; opts[:ip_runner]:
+  # the daemon's `ip`, a fake kernel. A Hash and not keywords, since the
+  # callers pass extra as a bare hash of string keys.
+  def daemon(caps, extra = {}, opts = {})
+    neighbor = opts.fetch(:neighbor, {})
+    ip_runner = opts[:ip_runner]
     err = StringIO.new
     @server = BGP::Daemon::Server.new(StringIO.new, err)
     config = BGP::Daemon::Server.with_defaults(
       { 'as' => 65_000, 'router_id' => '10.255.0.12', 'state_file' => File.join(@dir, 'state.json'),
         'neighbors' => [{ 'address' => '127.0.0.1', 'as' => 65_000, 'connect' => true, 'port' => PORT,
-                          'retry' => 1, 'description' => 's1', 'capabilities' => caps }] }.merge(extra))
-    assert_not_nil(@server.build(config, :socket => File.join(@dir, 'bgp4rd.sock')),
+                          'retry' => 1, 'description' => 's1', 'capabilities' => caps }.merge(neighbor)] }.merge(extra))
+    assert_not_nil(@server.build(config, :socket => File.join(@dir, 'bgp4rd.sock'), :ip_runner => ip_runner),
                    "bgp4rd did not start: #{err.string}")
   end
 
@@ -477,5 +489,112 @@ class BGP_Evpn_Daemon_Functional_Test < Test::Unit::TestCase
     ours = @sent.flat_map { |u| BGP::Rib::PeerAdapter.evpn_operations(BGP::Update.new(u.encode), peer_rib) }
                 .select { |op, _| op == :announce }.collect(&:last)
     assert_equal([[2, 25_000, nil], [3, 25_001, nil]], ours.collect { |r| [r.route_type, r.label, r.encap] }.uniq.sort)
+  end
+
+  # EVPN over SRv6 (docs/design/evpn-srv6.md, pull request 1): MAC-VRF 100
+  # over SRv6 with a static locator fc00:0:1::/48, a vtep4rd with VNI 100
+  # as srv6, and a peer sending as an SRv6 PE would, fc00:0:2::1 with
+  # End.DT2U fc00:0:2:e003:: and End.DT2M fc00:0:2:e004::, the functions
+  # transposed into the 24-bit fields, and no Encapsulation community.
+  # The kernel is a fake: it holds local routes and routes fc00:0:2::/48,
+  # so that SID resolves and fc00:0:9::/48's does not.
+  class FakeKernel
+    attr_reader :locals
+
+    def initialize ; @locals = [] ; end
+
+    def call(argv)
+      out = case argv
+            in ['ip', '-j', '-6', 'route', 'show', 'table', 'local', 'proto', 'bgp']
+              JSON.generate(@locals.collect { |s| { 'type' => 'local', 'dst' => s, 'dev' => 'lo' } })
+            in ['ip', '-6', 'route', 'replace', 'local', sid, 'dev', 'lo', 'proto', 'bgp']
+              @locals |= [sid]
+              ''
+            in ['ip', '-6', 'route', 'del', 'local', sid, 'dev', 'lo', 'proto', 'bgp']
+              @locals.delete(sid)
+              ''
+            in ['ip', '-6', '-j', 'route', 'get', 'fibmatch', sid] if sid.start_with?('fc00:0:2:')
+              '[{"dst":"fc00:0:2::/48","gateway":"fc00:12::2","dev":"ab"}]'
+            in ['ip', '-6', '-j', 'route', 'get', 'fibmatch', _]
+              return BGP::Rib::Fib::IpRoute::Result.new(argv, 2, "RTNETLINK answers: Network is unreachable\n")
+            end
+      BGP::Rib::Fib::IpRoute::Result.new(argv, 0, out)
+    end
+  end
+
+  STRUCTURE = [32, 16, 16, 0, 16, 48].freeze
+
+  def l2_sid(sid, behavior)
+    i = BGP::Prefix_sid::Srv6_sid_information.new(sid, behavior, BGP::Prefix_sid::Srv6_sid_structure.new(*STRUCTURE))
+    BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l2_service.new(i))
+  end
+
+  # One SRv6 EVPN route from the peer, as an SRv6 PE sends it.
+  def send_srv6(nlri, pe, locator, behavior, field, pmsi: false)
+    mp = BGP::Mp_reach.new(:afi => 25, :safi => 70, :nexthop => [pe], :nlris => [nlri])
+    attrs = [BGP::Origin.new(0), BGP::As_path.new, BGP::Local_pref.new(100), mp,
+             BGP::Extended_communities.new(BGP::Route_target.new(65_000, 100)), l2_sid(locator, behavior)]
+    attrs << BGP::Pmsi_tunnel.new(:tunnel_type => :ingress_replication, :identifier => pe, :label_bits => field) if pmsi
+    @peer.send_message(BGP::Update.new(BGP::Path_attribute.new(*attrs)))
+  end
+
+  def srv6_imet(pe, locator, rd)
+    send_srv6({ :inclusive_multicast => { :rd => rd, :ethernet_tag_id => 0, :ip => pe } }, pe, locator, 'End.DT2M', 0xe00400,
+              pmsi: true)
+  end
+
+  def srv6_mac(pe, locator, rd, mac)
+    send_srv6({ :mac_ip_advertisement => { :rd => rd, :ethernet_tag_id => 0, :mac => mac,
+                                           :label1 => { :label => 0xe0030, :exp => 0, :bottom => 0 } } },
+              pe, locator, 'End.DT2U', 0xe00300)
+  end
+
+  def test_an_srv6_macvrf_drives_vtep4rd_with_sids_and_sends_its_own
+    @vtep = FakeVtep.new(vtep_socket, encap: 'srv6')
+    kernel = FakeKernel.new
+    daemon(%w[as4_byte mbgp_l2vpn_evpn],
+           { 'macvrfs' => [{ 'vni' => 100, 'encapsulation' => 'srv6' }], 'evpn' => { 'vtep' => vtep_socket },
+             'srv6' => { 'locator' => { 'prefix' => 'fc00:0:1::/48',
+                                        'structure' => { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0 } },
+                         'next_hop' => 'fc00:0:1::1' } },
+           { :neighbor => { 'srv6' => true }, :ip_runner => kernel })
+    peer(watch: true)
+    srv6_imet('fc00:0:2::1', 'fc00:0:2::', [65_000, 2])
+    srv6_mac('fc00:0:2::1', 'fc00:0:2::', [65_000, 2], '02:00:00:99:00:00')
+    wait_for('the SIDs, the flood VTEP and the MAC') { @vtep.flood_sids.size == 1 && @vtep.macs.size == 1 }
+    assert_equal(%w[fc00:0:1:e000:: fc00:0:1:e001::], kernel.locals, 'our two SIDs, local routes')
+    assert_equal({ 'unicast' => 'fc00:0:1:e000::', 'bum' => 'fc00:0:1:e001::' }, @vtep.sids)
+    assert_equal({ 'fc00:0:2::1' => 'fc00:0:2:e004::' }, @vtep.flood_sids)
+    assert_equal({ 'mac' => '02:00:00:99:00:00', 'type' => 'remote', 'vtep' => 'fc00:0:2::1', 'origin' => 'api', 'seq' => 0,
+                   'sid' => 'fc00:0:2:e003::' }, @vtep.macs['02:00:00:99:00:00'])
+    row = call('show.macvrfs')['rows'].first
+    assert_equal(['ok', 'srv6', { 'unicast' => 'fc00:0:1:e000::', 'bum' => 'fc00:0:1:e001::' }, { 'fc00:0:2::1' => 'fc00:0:2:e004::' }],
+                 row.values_at('vtep_state', 'encapsulation', 'sids', 'flood_sids'))
+    assert_equal([[100, 'End.DT2U', 'installed'], [100, 'End.DT2M', 'installed']],
+                 call('show.srv6_sids')['rows'].collect { |r| r.values_at('macvrf', 'behavior', 'state') })
+    received = rows('route_type' => 2).find { |r| r['peer'] }
+    assert_equal(['fc00:0:2:e003::', true], [received['srv6']['sid'], received['valid']])
+
+    # A SID that does not resolve keeps its route out of the decision
+    # (decision 7), and so out of vtep4rd.
+    srv6_mac('fc00:0:9::1', 'fc00:0:9::', [65_000, 9], '02:00:00:99:00:09')
+    wait_for('the unresolved route') { rows('route_type' => 2).any? { |r| r['mac'] == '02:00:00:99:00:09' } }
+    lost = rows('route_type' => 2).find { |r| r['mac'] == '02:00:00:99:00:09' }
+    assert_equal([false, 'srv6_sid_unreachable'], lost.values_at('best', 'reason'))
+    assert_nil(@vtep.macs['02:00:00:99:00:09'])
+
+    # A local MAC: bgp4rd sends it from fc00:0:1::1 with End.DT2U, its
+    # type 3 with End.DT2M, the functions in the 24-bit fields.
+    @vtep.learn('02:00:00:00:01:01', 'eth2')
+    peer_rib = BGP::Rib::Peer.new(:address => '127.0.0.1', :remote_as => 65_000, :router_id => '10.255.0.12', :local_as => 65_000)
+    ours = []
+    wait_for('our type 2 route') do
+      ours.concat(@got.size.times.collect { @got.pop }
+                      .flat_map { |u| BGP::Rib::PeerAdapter.evpn_operations(BGP::Update.new(u.encode), peer_rib) }
+                      .select { |op, _| op == :announce }.collect(&:last))
+      ours.any? { |r| r.route_type == 2 }
+    end
+    assert_equal([[2, 'fc00:0:1::1', 0xe00000, 'fc00:0:1:e000::', nil], [3, 'fc00:0:1::1', 0xe00100, 'fc00:0:1:e001::', nil]],
+                 ours.collect { |r| [r.route_type, r.route.next_hop.to_s, r.vni, r.srv6.sid, r.encap] }.uniq.sort)
   end
 end

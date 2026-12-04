@@ -584,7 +584,22 @@ bgp/daemon/              `bgp4rd` the daemon and `bgp4r-cli` its client;
                          under RFC 8950), Fib::IpRoute installs a received
                          route toward its SID, and `Srv6::Reach` is the
                          decision's resolvability check, asked again every
-                         2 seconds
+                         2 seconds. EVPN over SRv6
+                         (docs/design/evpn-srv6.md, pull request 1):
+                         `add_macvrfs` gives each MAC-VRF of
+                         `encapsulation: srv6` an End.DT2U and an
+                         End.DT2M SID after the VRFs', each a **local**
+                         route on `lo`, since the kernel has neither
+                         behaviour and vtep4rd's raw socket reads what it
+                         hands up; strict mode holds back only the
+                         vrftable SIDs. `macvrf_sids` answers them,
+                         Macvrfs drives vtep4rd with `vni.sids` and
+                         `sid` on `mac.add` and `vni.flood.add`,
+                         evpn_exporter.rb sends an srv6 neighbor the L2
+                         Service TLV with the function at the top of the
+                         24-bit field, and the EVPN table's decision sets
+                         aside a route whose SID section 7 refuses or
+                         does not resolve, through its own `Reach`
 bgp/rtr/                 RTR, RFC 8210: pdus.rb and validation.rb, the
                          codec and its findings (require 'bgp/rtr', which
                          bgp4r.rb does); cache.rb, an RTR cache, and
@@ -1782,6 +1797,17 @@ sudo ruby -I. test/functional/lab/srv6_vrf_netns_test.rb
 sudo ruby -I. test/functional/lab/srv6_pe_netns_test.rb
 ```
 
+EVPN over SRv6 in four namespaces: two bgp4rd PEs give MAC-VRF 100 its
+SIDs and drive two vtep4rd, the real program, which carry the frames;
+h1 pings h2. It needs a vtep4r checkout with the SRv6 edge (vtep4r #24)
+and datalink-socket's, `VTEP4R` and `DATALINK_LIB`, else `../vtep4r` and
+`../datalink-socket/lib`; without them it omits itself, and CI, which
+clones both, sets `LAB_REQUIRE_VTEP4R=1`. About 12 seconds:
+```
+sudo env "PATH=$PATH" VTEP4R=~/vtep4r DATALINK_LIB=~/datalink-socket/lib \
+  ruby -I. test/functional/lab/evpn_srv6_netns_test.rb
+```
+
 `lab/speaker.rb` as a router, from node files. Three speakers on
 loopback as processes, so a route crosses the middle one and comes out
 with the export rules applied, plus the node file keys read in process
@@ -2105,7 +2131,7 @@ CI: `.github/workflows/test.yml` runs both suites on every push to master and ev
 
 `.github/workflows/capture.yml` is the one workflow that deploys a containerlab lab: it builds the `lab-node`, BIRD and GoBGP images, deploys `routescope/labs/bgp4r-lab`, `routescope/labs/rr-lab` and `routescope/labs/fwd-lab` in a job each, and runs each one's `capture.sh`, on demand and on a push that changes `routescope/labs/` or the Dockerfile. Its log is what routescope's BGP fixtures are cut from. **rr-lab's `capture.sh` also checks**: it prints one `CHECK ok` or `CHECK FAIL` line per RFC 4456 fact and fails the job when one fails, because the scenario language has no key for ORIGINATOR_ID or CLUSTER_LIST. **fwd-lab's does the same for forwarding**, because the scenario language has no ping step.
 
-Baseline on 2026-12-03: 4829 tests, 43721 assertions, all passing. The assertion count fell from 33865 with phase 2 of `bgp/gen` and nothing was weakened: `test/unit/gen_test.rb` asserts once per generated feed now, with every faulty message named in the failure, where it asserted once per message. Line coverage of `bgp/` from the unit suite: 96.4%, measured on 2026-11-06 and not since.
+Baseline on 2026-12-04: 4852 tests, 43815 assertions, all passing. The assertion count fell from 33865 with phase 2 of `bgp/gen` and nothing was weakened: `test/unit/gen_test.rb` asserts once per generated feed now, with every faulty message named in the failure, where it asserted once per message. Line coverage of `bgp/` from the unit suite: 96.4%, measured on 2026-11-06 and not since.
 
 **That coverage figure is 98.5% for the library and the rest is the two
 programs, not a gap anywhere else.** Measured the same run: with
@@ -2345,7 +2371,7 @@ that moves a phase.
 | Unreachability Information (SAFI 81, EVPN route type 254) | Spec approved 2026-11-22, `docs/design/unreachability.md`; Built, pull requests 1 to 4: the codecs, bgp4rd, route generation; `docs/unreachability.md` | Pull request 5, the lab against FRR, waits for an FRR release with SAFI 81 (the owner's decision, 2026-11-22), then propagation in a spec of its own |
 | BGP operations (routescope's P8) | Spec approved 2026-11-25, `docs/design/bgp-operations.md` (#383), with its eight questions answered. The first three in its build order are built: GTSM (`ttl_security`, `bgp/daemon/gtsm.rb`), TCP MD5 (`password`, `bgp/daemon/tcp_auth.rb`), TCP-AO (`tcp_ao`, the same file, with its interop against GoBGP 4.10.0) and End-of-RIB (`end_of_rib`, `bgp/daemon/end_of_rib.rb`); route refresh is built in three parts: 2a, answering it (`bgp/daemon/refresh.rb`), 2b, BoRR and EoRR received and the stale mark in every table, and 2c, `BGP::Fault::REFRESH`, the first behaviour and bgp4r-sim's `behaviour` action. GR is built in three parts: 3a, the RFC 4724 helper (`graceful_restart`, `bgp/daemon/graceful_restart.rb`), 3b, RFC 8538's N bit and Hard Reset, and 3c, `BGP::Fault::GR` and the eleven `gr_` behaviours in bgp4r-sim (`bgp/sim/graceful_restart.rb`); RPKI's 7a, the RTR codec (`bgp/rtr/`, `docs/rpki.md`), 7b, `bgp4r-rtr`, the cache with the RTR faults and behaviours (`bgp/rtr/cache.rb`), 7c1, `rpki:` in bgp4rd, the RTR client and each unicast route's state (`bgp/daemon/rpki.rb`), 7c2, `invalid: prefer_less` and `reject` in the decision and `mark_ibgp`'s RFC 8097 community, and 7c3, the RTR fault matrix against bgp4rd and FRR and the FRR interop test, are built; BMP's 8a, the codec and `BGP::Fault::BMP` (`bgp/bmp/`, `docs/bmp.md`), 8b, `bgp4r-bmp`, the station with its JSON lines and the FRR interop test (`bgp/bmp/station.rb`), 8c, `bmp:` in bgp4rd with the interop beside FRR (`bgp/daemon/bmp.rb`), 8d, `monitor: [post_policy]` from `Table#on_import`, and 8e, `monitor: [loc_rib]`, the global table as RFC 9069's Loc-RIB peer from `Table#on_change`, are built; the LLGR helper's 4a, `long_lived_graceful_restart` for IPv4 and IPv6 unicast with the `llgr_stale` decision step and export rule (`bgp/rib/llgr.rb`, `GracefulRestart`), 4b, the VPN, EVPN, BGP-LS and unreachability tables, and 4c, `BGP::Fault::LLGR` and the three `llgr_` behaviours in bgp4r-sim with their matrix against bgp4rd and FRR, are built. `gr-lab` is built (#420, `routescope/labs/gr-lab`, its gate in `capture.yml`), and so are `rpki-lab` (`routescope/labs/rpki-lab`, the same) and `bmp-lab` (`routescope/labs/bmp-lab`, the same, with the post-policy views and the Loc-RIBs of bgp4rd and FRR). routescope masks the `tcp_ao` keys in its Config pane (routescope #400). routescope's views (its `docs/design/bgp-operations-views.md`) are built, its seven pull requests (routescope #421 to #451), and `gr-lab` has scenarios on them: `s1-restart`, `s1-long-lived`, `frr-long-lived` and `tcp-ao`, with a session from s1 to r2 so FRR is an LLGR helper too, in the gate | Scenarios with `bmp_station` in `bmp-lab` and with `rpki_cache` in `rpki-lab` |
 | BGP services over SRv6 (routescope's P6, RFC 9252) | Spec approved 2026-12-01, `docs/design/srv6-services.md` (#434), its eight questions taking the recommended answers. Measured first: the kernel's End.DT4, End.DT6 and End.DT46 and `encap seg6`, FRR 10.7.1 both ways, GoBGP 3.23.0 and 4.10.0 receiving. Pull request 1, the codec (#435, the spec's "As built" says how it differs), 2, `BGP::Fault::SRV6` (#437), 3, receiving (`bgp/rib/srv6_service.rb`, seg6 routes in the VRFs), 4, the locator and exporting (`bgp/daemon/srv6.rb`), 5, the global table, 6, bgp4r-sim's generator (`srv6` on a VPN spec and the three `srv6_` behaviours), and 7, the labs (`routescope/labs/srv6-l3vpn-ruby` and `srv6-l3vpn-frr`, both gates passing on ospflab 2026-12-02), are built, and so are routescope's views (routescope #471 to #475) and the SID in bgp4rd's own VPN rows, `show.vrfs`, the path rows and `show.fib` (#448 to #450; #451 fixed the same three gaps a second time, and #452 restores the first) | EVPN over SRv6, the row below |
-| EVPN over SRv6 (the rest of RFC 9252) | Spec approved 2026-12-04, `docs/design/evpn-srv6.md` (#453), its eight questions taking the recommended answers: vtep4rd as the data plane with an SRv6 edge (a raw socket of Next Header 143, since the kernel has no End.DT2U or End.DT2M), End.DT2U and End.DT2M per MAC-VRF from `Daemon::Srv6`, types 2 and 3 single-homed. Measured on ospflab: the kernel, FRR 10.7.1 (none; its VXLAN leaf takes an SRv6 PE's routes as VXLAN) and GoBGP (carries TLV 6 byte for byte, cannot originate it) | All four pull requests, vtep4r's SRv6 edge first |
+| EVPN over SRv6 (the rest of RFC 9252) | Spec approved 2026-12-04, `docs/design/evpn-srv6.md` (#453), its eight questions taking the recommended answers: vtep4rd as the data plane with an SRv6 edge (a raw socket of Next Header 143, since the kernel has no End.DT2U or End.DT2M), End.DT2U and End.DT2M per MAC-VRF from `Daemon::Srv6`, types 2 and 3 single-homed. Measured on ospflab: the kernel, FRR 10.7.1 (none; its VXLAN leaf takes an SRv6 PE's routes as VXLAN) and GoBGP (carries TLV 6 byte for byte, cannot originate it). Pull request 0, vtep4rd's SRv6 edge, is vtep4r #24; pull request 1, SRv6 MAC-VRFs in bgp4rd, is built, with `evpn_srv6_netns_test.rb` pinging across two bgp4rd and two vtep4rd | Pull request 2 (faults, the generator, GoBGP transit), then routescope's views and `evpn-srv6-ruby` |
 
 **Left, outside the tables above:**
 
