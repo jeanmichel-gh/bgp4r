@@ -137,6 +137,19 @@ class TestBgpDaemonEvpnExporter < Test::Unit::TestCase
                  @x.rows.collect { |r| r.values_at('route_type', 'mac', 'seq', 'reason', 'pmsi') })
   end
 
+  # A received type 2 names the router ID of the PE it came from as its
+  # originator, since the route carries no Originating Router's address;
+  # our own row does the same. Type 3 names the address in its NLRI.
+  def test_the_rows_originator
+    @speaker.local_address = '10.0.12.1'
+    @x.refresh([type3, type2])
+    assert_equal([[3, '10.0.12.1', '10.0.12.1'], [2, '10.255.0.12', '10.0.12.1']],
+                 @x.rows.collect { |r| r.values_at('route_type', 'originator', 'next_hop') })
+    srv6_speaker
+    @x.refresh([srv6_export(3), srv6_export(2)])
+    assert_equal([[3, S1], [2, '10.255.0.12']], @x.rows.collect { |r| r.values_at('route_type', 'originator') })
+  end
+
   # EVPN over MPLS (docs/design/evpn-mpls.md, "Exporting"): our BUM label
   # in the PMSI Tunnel and the unicast label in Label1, each the field's
   # high 20 bits, and no Encapsulation community (decision 6).

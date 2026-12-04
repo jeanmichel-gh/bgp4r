@@ -338,6 +338,16 @@ class TestBgpRibEvpnTable < Test::Unit::TestCase
     refute(@t.rows.find { |x| x['mac'] == H1 }.key?('srv6'), 'no TLV, no srv6')
   end
 
+  # Over SRv6 the 24-bit field is the SID's function, 0xe001 at the top
+  # here, so the row gives no VNI and no label; a route with no TLV still
+  # gives both.
+  def test_an_srv6_row_gives_no_vni_and_no_label
+    @t.apply('10.255.0.12', srv6_ops('10.255.0.12'))
+    @t.apply('10.255.0.13', ops('10.255.0.13', [type2(['10.255.0.13', 100], H1)]))
+    assert_equal([[H1, 100, 6], [H2, nil, nil]],
+                 @t.rows.collect { |r| r.values_at('mac', 'vni', 'label') }.sort_by(&:first))
+  end
+
   def test_a_sid_section_7_refuses_is_ineligible
     @t.apply('10.255.0.12', srv6_ops('10.255.0.12', structure: [32, 16, 32, 0, 25, 48]))
     r = @t.rows.first

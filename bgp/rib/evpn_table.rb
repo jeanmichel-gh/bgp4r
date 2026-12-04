@@ -306,8 +306,12 @@ module BGP
         # Tunnel with type 3 (section 11.2); one UPDATE may carry both
         # types under one set of attributes.
         seq, sticky = v.mobility if v.route_type == 2
+        # Over SRv6 the 24-bit field holds the SID's function (RFC 9252
+        # section 6), so read as a VNI or a label it means nothing: both
+        # are nil and srv6 below says what the field is.
+        vni, label = v.srv6 ? [nil, nil] : [v.vni, v.label]
         { 'key' => v.decision_key, 'rd' => v.rd, 'route_type' => v.route_type, 'eth_tag' => v.eth_tag,
-          'mac' => v.mac, 'ip' => v.ip, 'originator' => v.originator, 'esi' => v.esi, 'vni' => v.vni, 'label' => v.label,
+          'mac' => v.mac, 'ip' => v.ip, 'originator' => v.originator, 'esi' => v.esi, 'vni' => vni, 'label' => label,
           'path_id' => v.path_id, 'peer' => peer, 'next_hop' => r.next_hop,
           'route_targets' => v.route_targets, 'encap' => v.encap, 'seq' => seq, 'sticky' => sticky,
           'pmsi' => (v.pmsi_row if v.route_type == 3), 'as_path' => r.as_path, 'origin' => r.origin, 'local_pref' => r.local_pref,
