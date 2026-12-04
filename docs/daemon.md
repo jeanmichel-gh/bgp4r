@@ -2746,7 +2746,7 @@ Actions, as `action => [path, body keys]`, which is the table
 | `announce` | `/api/announce` | `prefixes` or `generate`, `next_hop`, `as_path`, `as_path_literal`, `med`, `local_pref`, `communities`, `extended_communities`, `large_communities`, `path_id`, `peer`; or one of `spec` (with `churn`), `mp_reach`, `specimen` |
 | `withdraw` | `/api/withdraw` | the same selectors, or `spec` or `mp_unreach` |
 | `attribute` | `/api/attribute` | a prefix set and the attributes to change |
-| `fault` | `/api/fault` | `case` from `BGP::Fault::CATALOG` with `prefixes` and `next_hop`, from `BGP::Fault::REFRESH` with `afi` and `safi`, or from `BGP::Fault::GR` or `BGP::Fault::LLGR` alone |
+| `fault` | `/api/fault` | `case` from `BGP::Fault::CATALOG` with `prefixes` and `next_hop`, from `BGP::Fault::REFRESH` with `afi` and `safi`, from `BGP::Fault::SRV6` with one prefix and `next_hop`, or `mac` and `next_hop` for its EVPN cases, or from `BGP::Fault::GR` or `BGP::Fault::LLGR` alone |
 | `replay` | `/api/replay` | `hex`, the octets to send unchanged |
 | `notification` | `/api/notification` | `code`, `subcode`, `data` |
 | `session.stop` | `/api/session/stop` | `peer` |

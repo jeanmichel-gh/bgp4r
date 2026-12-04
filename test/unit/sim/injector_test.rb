@@ -884,6 +884,21 @@ class BGP_Sim_Injector_Test < Test::Unit::TestCase
     assert_match(/takes one prefix, not 2/, e.message)
   end
 
+  # The EVPN cases, docs/design/evpn-srv6.md pull request 2: a route
+  # type 2 with the MAC asked for, and no prefix.
+  def test_an_srv6_evpn_fault_takes_a_mac_and_no_prefix
+    injector.act('fault', 'case' => 'srv6_evpn_sid_info_short', 'mac' => '00:00:5e:00:53:07', 'next_hop' => 'fc00::1')
+    mp = peer.updates.first.path_attribute[:mp_reach]
+    assert_equal([25, 70], [mp.afi, mp.safi])
+    assert_equal('00:00:5e:00:53:07', mp.nlris.first.route.to_hash.values.first[:mac])
+    e = assert_raise(BGP::Sim::Injector::Refused) do
+      injector.act('fault', 'case' => 'srv6_evpn_l3_tlv', 'prefixes' => ['192.0.2.0/24'])
+    end
+    assert_match(/SRv6 EVPN case and takes no prefixes/, e.message)
+    e = assert_raise(BGP::Sim::Injector::Refused) { injector.act('fault', 'case' => 'srv6_tlv_empty', 'mac' => '00:00:5e:00:53:07') }
+    assert_match(/SRv6 case and takes no mac/, e.message)
+  end
+
   def test_an_unknown_case_names_the_srv6_cases_too
     e = assert_raise(BGP::Sim::Injector::Refused) { injector.act('fault', 'case' => 'nope') }
     assert_match(/srv6_tlv_empty/, e.message)

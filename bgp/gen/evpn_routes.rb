@@ -94,6 +94,20 @@ module BGP
     # **The next hop is the session's**, RFC 7432 section 14, read by its
     # length since the AFI is 25 for IPv4 and IPv6 alike.
     #
+    # **SRv6, on types 2 and 3** (RFC 9252 section 6, docs/design/
+    # evpn-srv6.md pull request 2). With `srv6:`, as on a VPN spec, each
+    # EVI has a SID of the locator, the function `function` plus the EVI's
+    # number, and its routes carry the Prefix-SID with one SRv6 L2 Service
+    # TLV (section 6), End.DT2U on type 2 and End.DT2M on type 3 unless
+    # the block names another. Transposed (section 4), the function goes
+    # at the top of the 24-bit label field, MPLS Label1 on type 2 and the
+    # PMSI Tunnel's on type 3, and out of the SID; otherwise the field is
+    # Implicit NULL and the SID whole. So `srv6` stands in for `label` or
+    # `vni` on type 2, and for `pmsi_label` or `vni` on type 3, where it
+    # adds the PMSI Tunnel, Ingress Replication to the originator (section
+    # 6.3). The originator and the next hop are the spec's and the
+    # session's: an SRv6 PE's are IPv6, and nothing here checks that.
+    #
     # A withdrawal is the same NLRI in MP_UNREACH_NLRI. A receiver
     # matches it by the route key only, which RFC 7432 section 7.2 and
     # RFC 9136 section 3.1 say leaves out the ESI, the labels and the
@@ -118,7 +132,13 @@ module BGP
                     'ethernet_tag' => TYPES - [4, 11],
                     'originator' => [4] + GROUP_START, 'source' => GROUP_START,
                     'igmp_flags' => [6, 7, 8], 'max_response_time' => [8],
-                    'leaf' => [11], 'es_import' => [4], 'esi_label' => [1] }.freeze
+                    'leaf' => [11], 'es_import' => [4], 'esi_label' => [1],
+                    'srv6' => [2, 3] }.freeze
+
+      # What an SRv6 L2 Service field is when the function is not
+      # transposed: Implicit NULL, label 3 in the high 20 bits of the 24
+      # (RFC 9252 section 6, as bgp4rd sends it).
+      SRV6_NULL_FIELD = 3 << 4
 
       # The keys a route type cannot do without.
       REQUIRED = { 'label' => [1, 2, 5], 'originator' => [4] + GROUP_START,
@@ -147,10 +167,15 @@ module BGP
         { 2 => 'label', 3 => 'pmsi_label' }.each do |t, k|
           raise SpecError, "a route type #{t} spec takes '#{k}' or 'vni', not both" if
             @type == t && !spec[k].nil? && !spec['vni'].nil?
+          next unless @type == t && spec['srv6']
+          given = [k, 'vni'].select { |x| !spec[x].nil? }
+          next if given.empty?
+          raise SpecError, "srv6 sets the label field, the function transposed or Implicit NULL " \
+                           "(RFC 9252 sections 4 and 6): give srv6 or #{given.join(' and ')}"
         end
         REQUIRED.each do |k, types|
           next if spec.key?(k) || !types.include?(@type)
-          next if k == 'label' && @type == 2 && !spec['vni'].nil?
+          next if k == 'label' && @type == 2 && (!spec['vni'].nil? || spec['srv6'])
           raise SpecError, "an evpn route type #{@type} spec needs #{k == 'label' ? 'a label, a value or a pattern ' \
                            "from 0 to #{Spec::LABEL_MAX}" : "#{k == 'leaf' ? 'a leaf' : 'an originator'}, an address"}"
         end
@@ -174,6 +199,7 @@ module BGP
         @leaf = spec['leaf']
         @flags = (spec['igmp_flags'] || IGMP_FLAGS).collect(&:to_sym)
         @response = spec['max_response_time'] || 0
+        @srv6 = spec['srv6']
         read_vrfs(spec, 'evpn')
         super
       end
@@ -192,10 +218,36 @@ module BGP
       # three octets, which Label writes as 20 bits of label, 3 of EXP
       # and the bottom of stack bit.
       def label1(i)
-        v = vni(i) or return label(i)
+        v = @srv6 ? srv6_service(vrf(i))[2] : vni(i)
+        return label(i) unless v
         BGP::Label.new(:label => v >> 4, :exp => (v >> 1) & 7, :bottom => v & 1)
       end
       def ethernet_tag(i) ; @tag ? @tag.at(i) : 0 ; end
+
+      # EVI v's SID, whole.
+      def srv6_sid(v)
+        st = @srv6['structure']
+        base = IPAddr.new(@srv6['locator'].split('/').first).to_i
+        shift = 128 - st['block'] - st['node'] - st['function']
+        IPAddr.new((base | ((@srv6['function'] + v) << shift)) & (2**128 - 1), Socket::AF_INET6).to_s
+      end
+
+      # [the Prefix-SID, the SID whole, the 24-bit label field] of EVI v.
+      def srv6_service(v)
+        (@srv6_cache ||= {})[v] ||= begin
+          st = @srv6['structure']
+          sid = srv6_sid(v)
+          if @srv6['transposition']
+            sent, field = BGP::Srv6.transpose(sid, st['block'] + st['node'], st['function'], width: 24)
+            tl, to = st['function'], st['block'] + st['node']
+          else
+            sent, field, tl, to = sid, SRV6_NULL_FIELD, 0, 0
+          end
+          info = BGP::Prefix_sid::Srv6_sid_information.new(sent, @srv6['behavior'],
+            BGP::Prefix_sid::Srv6_sid_structure.new(st['block'], st['node'], st['function'], st['argument'], tl, to))
+          [BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l2_service.new(info)), sid, field]
+        end
+      end
 
       # Route type 2's MAC, as "00:11:22:33:44:55".
       def mac(i)
@@ -272,7 +324,7 @@ module BGP
           r['mac'] = mac(i)
           r['ip'] = ip(i) if @ip
           r['esi'] = @esi
-          if @vni then r['vni'] = vni(i) else r['label'] = label(i) end
+          if @vni then r['vni'] = vni(i) elsif !@srv6 then r['label'] = label(i) end
         when 3
           r['originator'] = originator(i)
         when 4
@@ -311,6 +363,14 @@ module BGP
         r['router_mac'] = @router_mac if @router_mac
         r['esi_label'] = @esi_label.at(g) if @esi_label
         r['es_import'] = es_import(i) if @es_import
+        if @srv6
+          v = per_route? ? k[1] : key[1]
+          r['srv6'] = v
+          if @type == 3
+            r['pmsi'] = { 'tunnel_type' => 'ingress_replication', 'label_bits' => srv6_service(v)[2],
+                          'identifier' => originator(i) }
+          end
+        end
         if @pmsi
           r['pmsi'] = { 'tunnel_type' => 'ingress_replication', 'label' => @pmsi.at(i),
                         'identifier' => originator(i) }
@@ -326,7 +386,7 @@ module BGP
         spec[k] && Vary.compile(spec[k], k, :int, max: max, seed: seed)
       end
 
-      def per_route? ; @pmsi || @es_import || type3_vni? ; end
+      def per_route? ; @pmsi || @es_import || type3_vni? || (@srv6 && @type == 3) ; end
 
       def type3_vni? ; @vni && @type == 3 ; end
 
@@ -414,23 +474,35 @@ module BGP
         extra << { :router_mac => a['router_mac'] } if a['router_mac']
         extra << { :esi_label => [a['esi_label'], false] } if a['esi_label']
         extra << { :es_import => a['es_import'] } if a['es_import']
+        own = a.reject { |k, _| k == 'srv6' }
         pa = if extra.empty?
-               super
+               super(own)
              else
                list = Array(a['extended_communities']).collect { |t| Daemon::CommunityKeys.extended_community_hash(t) }
-               super(a.reject { |k, _| k == 'extended_communities' })
+               super(own.reject { |k, _| k == 'extended_communities' })
                  .add(BGP::Extended_communities.new(:extended_communities => list + extra))
              end
         if (t = a['pmsi'])
-          label = t.key?('vni') ? { :label_bits => t['vni'] } : { :label => t['label'] }
+          label = if t.key?('vni') then { :label_bits => t['vni'] }
+                  elsif t.key?('label_bits') then { :label_bits => t['label_bits'] }
+                  else { :label => t['label'] }
+                  end
           pa.add(BGP::Pmsi_tunnel.new(:ingress_replication, t['identifier'], label))
         end
+        pa.add(srv6_service(a['srv6'])[0]) if a.key?('srv6')
         pa
       end
 
+      # The SID whole, its behaviour by name and whether it was
+      # transposed, as the receiving side reads them back
+      # (bgp/rib/srv6_service.rb), as a VPN spec's.
       def expected_attributes(a, pa)
-        row = super
+        row = super(a.reject { |k, _| k == 'srv6' }, pa)
         row['pmsi'] = a['pmsi'] if a['pmsi']
+        if a.key?('srv6')
+          row['srv6'] = { 'sid' => srv6_service(a['srv6'])[1], 'behavior' => BGP::Srv6.behavior_key(@srv6['behavior']),
+                          'transposed' => @srv6['transposition'] }
+        end
         row
       end
 

@@ -118,7 +118,10 @@ module CoverageMatrix
     # It does not originate types 2 and 3 without zebra. GoBGP reads an
     # MPLS PE's UPDATEs from the same exporter and originates types 2 and
     # 3 with MPLS labels, which the EVPN table and an MPLS MAC-VRF read
-    # back (docs/design/evpn-mpls.md, pull request 2).
+    # back (docs/design/evpn-mpls.md, pull request 2). Over SRv6 GoBGP
+    # is transit only, between two bgp4r speakers: it carries the L2
+    # Service TLV byte for byte and cannot render or originate one
+    # (docs/design/evpn-srv6.md, pull request 2).
     'evpn'         => { :gobgp => :both,    :frr => :both,
                         :doc => 'docs/evpn.md' },
     'bgp-ls'       => { :gobgp => :both,    :frr => :absence,
@@ -163,6 +166,8 @@ module CoverageMatrix
     'link_state'   => %w[bgp-ls bgp-ls-vpn],
     # RFC 9085 and RFC 9086 in BGP-LS, against GoBGP 4. SAFI 71 only.
     'link_state_sr' => %w[bgp-ls],
+    # EVPN over SRv6 through a gobgpd in the middle, RFC 9252 section 6.
+    'evpn_srv6'    => %w[evpn],
     'vpn'          => %w[vpn],
   }.freeze
 
@@ -191,7 +196,7 @@ module CoverageMatrix
     'bmp_bgp4rd'   => 'BMP from bgp4rd beside FRR, RFC 7854, two routers reporting one peer to a station, and not a BGP family',
     'llgr'         => 'long-lived graceful restart, RFC 9494, a helper\'s period after a peer restarts, which is per session and not a family\'s routes',
     'llgr_fault'   => 'long-lived graceful restart behaviours and OPEN cases, RFC 9494, which are per session',
-    'srv6_fault'   => 'the SRv6 Service TLV cases of RFC 9252 section 7, in the Prefix-SID attribute, sent on VPN-IPv4 routes and not a measure of that family\'s encoding',
+    'srv6_fault'   => 'the SRv6 Service TLV cases of RFC 9252 section 7, in the Prefix-SID attribute, sent on VPN-IPv4 routes and not a measure of that family\'s encoding; its EVPN cases go through evpn_srv6_gobgp_test',
     'gen'          => 'bgp/gen, a generator; docs/route-generation.md phase 6 reports those',
   }.freeze
 

@@ -457,6 +457,28 @@ master names the behaviours only), so none is a lab (question 8).
 2. **bgp4r: faults, generator, interop.** The `BGP::Fault::SRV6` EVPN
    cases, bgp4r-sim's EVPN `srv6` spec, the GoBGP transit test,
    `coverage_matrix.rb`.
+
+   **As built.** As above, and what the building settled:
+   - Four EVPN cases in `BGP::Fault::SRV6`, each a type 2 or 3 route
+     (`Fault.srv6_update` builds it, the field 0xe00000):
+     `srv6_evpn_transposition_too_long` (25 bits, ineligible),
+     `srv6_evpn_sid_info_short` (treat-as-withdraw),
+     `srv6_evpn_l3_tlv` and `srv6_evpn_type3_no_tlv` (no L2 service).
+     bgp4r-sim's `fault` takes `mac` for them and refuses `prefixes`.
+     `srv6_fault_frr_test.rb` and `srv6_fault_gobgp_test.rb` skip them,
+     since their sessions are VPN-IPv4.
+   - `srv6` on an `evpn` spec, types 2 and 3: a SID per EVI, End.DT2U
+     or End.DT2M unless the block names a behaviour, the function at
+     the top of the 24-bit field or Implicit NULL, `expected` with the
+     SID whole. It stands in for `label`, `pmsi_label` and `vni`.
+   - `test/functional/lab/evpn_srv6_gobgp_test.rb`: two bgp4r speakers
+     with gobgpd between them, eBGP, as `attr_set_gobgp_test.rb`, and not
+     a reflector between two bgp4rd, which is the shape the measurement
+     above used. Generated routes cross byte for byte on 3.23.0 and
+     4.10.0, with GoBGP as next hop. Of the fault cases, neither drops a
+     route, and they differ on one: 4.10.0 takes a cut-short SID
+     Information's Prefix-SID off (attribute discard), 3.23.0 passes it
+     on as it came. Neither is section 7's treat-as-withdraw.
 3. **routescope:** the views above, `evpn-srv6-ruby` and its CI lane.
 
 ## Tests

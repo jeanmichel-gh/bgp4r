@@ -314,10 +314,11 @@ class TestFault < Test::Unit::TestCase
   end
 
   def test_the_srv6_catalog_says_what_section_7_expects
-    assert_equal(15, Fault::SRV6.size)
+    assert_equal(19, Fault::SRV6.size)
+    assert_equal(4, Fault.srv6_catalog.count { |c| c[:route][:family] == :evpn })
     assert_equal(%i[accept first_used ineligible no_srv6 treat_as_withdraw],
                  Fault.srv6_catalog.collect { |c| c[:expected] }.uniq.sort)
-    assert_equal(5, Fault.srv6_catalog.count { |c| c[:expected] == :treat_as_withdraw })
+    assert_equal(6, Fault.srv6_catalog.count { |c| c[:expected] == :treat_as_withdraw })
     Fault.srv6_catalog.each { |c| assert_match(/\ARFC 9252 \d/, c[:rfc], c[:name].to_s) }
   end
 
@@ -359,6 +360,34 @@ class TestFault < Test::Unit::TestCase
   def test_the_srv6_start_is_frrs_shape
     frr = 'c028250500220001001e00fc00000000010000000000000000000000001300010006201010001030'
     assert_equal(frr.sub('fc000000000100', 'fc000000000900'), Fault.srv6_psid.to_shex)
+  end
+
+  # The EVPN cases, docs/design/evpn-srv6.md pull request 2: a type 2
+  # with Label1 0xe00000, or a type 3 with the PMSI Tunnel to the next
+  # hop and that field, and what the receiving side makes of each SID:
+  # 25 bits do not fit the 24-bit field (section 7), where they would
+  # fit no other label field either; the L3 TLV and none at all are no
+  # L2 service.
+  def test_the_srv6_evpn_routes
+    require 'bgp/rib'
+    _, u = srv6_read(:srv6_evpn_transposition_too_long, :next_hop => 'fc00:0:1::1', :mac => '00:00:5e:00:53:01')
+    pa = u.path_attribute
+    mp = pa[ATTR::MP_REACH]
+    assert_equal([25, 70, 'fc00:0:1::1'], [mp.afi, mp.safi, mp.nexthops])
+    r = mp.nlris.first.route
+    assert_equal(['00:00:5e:00:53:01', 'e00000'], [r.to_hash.values.first[:mac], r.label1.encode.unpack1('H6')])
+    assert_match(/65000:100/, pa[ATTR::EXTENDED_COMMUNITY].to_s)
+    s = BGP::Rib::Srv6Service.of(pa, [0xe00000], l2: true)
+    assert_equal('a Transposition Length of 25, more than 24 (section 7)', s.invalid)
+    _, t = srv6_read(:srv6_evpn_type3_no_tlv, :next_hop => 'fc00:0:1::1')
+    pa = t.path_attribute
+    assert_nil(pa[ATTR::PREFIX_SID])
+    pmsi = pa[ATTR::PMSI_TUNNEL]
+    assert_equal([:ingress_replication, 'fc00:0:1::1', 0xe00000],
+                 [pmsi.to_hash[:pmsi_tunnel][:tunnel_type], pmsi.to_hash[:pmsi_tunnel][:identifier], pmsi.label_bits])
+    _, l3 = srv6_read(:srv6_evpn_l3_tlv)
+    assert_nil(BGP::Rib::Srv6Service.of(l3.path_attribute, [0xe00000], l2: true))
+    assert_not_nil(l3.path_attribute[ATTR::PREFIX_SID].srv6_l3_service)
   end
 
   def test_an_unknown_srv6_case_is_refused

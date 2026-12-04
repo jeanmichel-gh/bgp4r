@@ -126,6 +126,8 @@ class LabSrv6FaultGobgpTest < Test::Unit::TestCase
     BGP::Fault.srv6_catalog.each_with_index do |c, i|
       name = c[:name]
       next if only && !only.include?(name)
+      # The EVPN cases need an EVPN session: evpn_srv6_gobgp_test.rb.
+      next if c[:route][:family] == :evpn
       v6 = c[:route][:family] == :ipv6_unicast
       prefix = v6 ? "2001:db8:99:#{i + 1}::/64" : "10.99.#{i + 1}.0/24"
       @drops = 0

@@ -93,7 +93,7 @@ module BGP
                       'igp_metric' => LS, 'admin_group' => LS, 'max_bandwidth' => LS,
                       'srlg' => LS, 'prefix_metric' => LS,
                       'reporters' => UNREACH, 'reporter' => UNREACH, 'reporter_as' => UNREACH,
-                      'reason' => UNREACH, 'timestamp' => UNREACH, 'srv6' => %w[vpn] }.freeze
+                      'reason' => UNREACH, 'timestamp' => UNREACH, 'srv6' => %w[vpn] + EVPN }.freeze
 
       # draft-tantsura-idr-unreachability-safi-06 sections 3.4 and 3.5:
       # a 4-octet Reporter AS, a 2-octet Reason Code, an 8-octet
@@ -258,7 +258,7 @@ module BGP
           d.at((out['vrfs'] || 1) - 1)
           out[k] = s[k]
         end
-        out['srv6'] = srv6(s['srv6']) if s.key?('srv6')
+        out['srv6'] = srv6(s['srv6'], srv6_behavior(out)) if s.key?('srv6')
         out['attributes'] = attributes(s.fetch('attributes', {}), out['seed'])
         out.reject { |_, v| v.nil? }
       end
@@ -275,10 +275,20 @@ module BGP
       # Types and widths are checked and nothing else, as for every key:
       # a structure past 128 bits or a function past its length is a
       # route section 7 makes ineligible, and a test may want to send it.
+      #
+      # On an EVPN spec (docs/design/evpn-srv6.md pull request 2) the
+      # behaviour defaults by route type: End.DT2U for type 2 and End.DT2M
+      # for type 3 (RFC 9252 sections 6.2 and 6.3).
       SRV6_KEYS = %w[locator structure behavior function transposition].freeze
       STRUCTURE_KEYS = %w[block node function argument].freeze
 
-      def srv6(v)
+      # The behaviour an srv6 block without one gets.
+      def srv6_behavior(out)
+        return 'End.DT46' unless out['family'] == 'evpn'
+        out['route_type'] == 3 ? 'End.DT2M' : 'End.DT2U'
+      end
+
+      def srv6(v, default_behavior = 'End.DT46')
         raise SpecError, "srv6 is a Hash, #{SRV6_KEYS.join(', ')}, not #{v.inspect}" unless v.is_a?(Hash)
         h = stringify(v, 'srv6')
         h.each_key do |k|
@@ -299,7 +309,7 @@ module BGP
         end
         # Each length is one octet in the SID Structure, section 3.2.1.
         structure = STRUCTURE_KEYS.to_h { |k| [k, integer(st, k, false, 0, 0xff, 'srv6.structure.') || 0] }
-        b = h.fetch('behavior', 'End.DT46')
+        b = h.fetch('behavior', default_behavior)
         behavior = begin
           b.is_a?(Integer) ? b : BGP::Srv6.behavior(b.to_s)
         rescue ArgumentError => e
