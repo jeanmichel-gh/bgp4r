@@ -582,9 +582,10 @@ module Features
       :rfc   => 'RFC 9252 sections 6, 6.2, 6.3 and 7; RFC 8986 sections 4.11, 4.12 and 5.3; RFC 6514 section 5; RFC 6515 section 4.2',
       :doc   => 'docs/design/evpn-srv6.md',
       :unit  => %w[rib/srv6_service_test rib/evpn_table_test rib/macvrf_test rib/macvrfs_test daemon/srv6_test
-                   daemon/evpn_exporter_test path_attributes/pmsi_tunnel_test],
+                   daemon/evpn_exporter_test path_attributes/pmsi_tunnel_test fault_test gen/evpn_routes_test
+                   sim/injector_test],
       :functional => %w[evpn_daemon_test],
-      :lab   => %w[evpn_srv6_netns_test],
+      :lab   => %w[evpn_srv6_netns_test evpn_srv6_gobgp_test],
     },
 
     'vrfs' => {

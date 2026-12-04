@@ -21,7 +21,7 @@ amounts. Measured 2026-11-03:
 |---|---|---:|---|---|
 | unit | Ruby | 211 | 21s | `ruby test/run_unit.rb` |
 | functional | a loopback socket | 38 | 18s | one file at a time, below |
-| lab | gobgpd, FRR, Docker or root | 59 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
+| lab | gobgpd, FRR, Docker or root | 60 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
 
 **The first two tiers together are under a minute and need nothing
 installed.** That is worth knowing before reaching for a lab test.
@@ -127,7 +127,7 @@ Deciding and advertising routes.
 | `evpn-export` | 2 | 1 | 1 | EVPN export: type 3 per MAC-VRF and type 2 per local MAC, MAC Mobility sequences, duplicate MACs, the hold on a lost vtep4rd, evpn.clear_duplicate |
 | `evpn-reflector` | 1 | 1 | 0 | EVPN route reflection: types 2 and 3 to clients with ORIGINATOR_ID and CLUSTER_LIST, next hop, labels and PMSI Tunnel kept |
 | `srv6-vpn` | 11 | 1 | 3 | VPN routes over SRv6: the SID from the L3 Service TLV, section 7 ineligibility, the resolvability check, seg6 routes in the VRFs; the locator from isisd, a SID per VRF, and the routes sent with it; the global table |
-| `evpn-srv6` | 7 | 1 | 1 | EVPN over SRv6: the SID from the L2 Service TLV in a 24-bit field, section 7 and resolvability, two SIDs per SRv6 MAC-VRF as local routes, vtep4rd driven with SIDs, routes sent only to an srv6 neighbor |
+| `evpn-srv6` | 10 | 1 | 2 | EVPN over SRv6: the SID from the L2 Service TLV in a 24-bit field, section 7 and resolvability, two SIDs per SRv6 MAC-VRF as local routes, vtep4rd driven with SIDs, routes sent only to an srv6 neighbor |
 | `vrfs` | 8 | 0 | 0 | A PE's VRFs: import by Route Target, the mpls and gre transports, VRF routes in the kernel, export with a label per VRF, IPv6 over an IPv4 core, CEs by eBGP |
 | `export` | 5 | 1 | 5 | The export rules, Adj-RIB-Out, UPDATE building and the MRAI timer |
 | `fib` | 3 | 0 | 3 | Putting the Loc-RIB in a forwarding table, and packets following it |
@@ -403,8 +403,9 @@ EVPN over SRv6: the SID from the L2 Service TLV in a 24-bit field, section 7 and
 
 - RFC 9252 sections 6, 6.2, 6.3 and 7; RFC 8986 sections 4.11, 4.12 and 5.3; RFC 6514 section 5; RFC 6515 section 4.2
 - Read first: `docs/design/evpn-srv6.md`
-- 7 unit files, 1 functional
+- 10 unit files, 1 functional
 - lab:
+  - `evpn_srv6_gobgp_test`, needs gobgpd
   - `evpn_srv6_netns_test`
 
 ```
@@ -1271,5 +1272,5 @@ test file has to be tagged before the suite is green again, which is
 the same arrangement `test/unit/lab_groups_test.rb` has with the CI
 matrix.
 
-308 of 308 test files are tagged. The
+309 of 309 test files are tagged. The
 remainder, if any, is what the guard names.

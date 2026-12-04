@@ -102,6 +102,7 @@ module LabGroups
     'gobgp-families' => %w[
       attr_set_gobgp_test
       evpn_gobgp_test
+      evpn_srv6_gobgp_test
       flow_spec_gobgp_test
       link_state_gobgp_test
       mcast_vpn_gobgp_test
