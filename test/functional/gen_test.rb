@@ -572,7 +572,7 @@ class GenFunctionalTest < Test::Unit::TestCase
         if (t = pa[:pmsi_tunnel])
           t = t.to_hash[:pmsi_tunnel]
           id = t[:identifier]
-          id = IPAddr.new_ntoh([id].pack('H*')).to_s unless id.include?('.')
+          # Pmsi_tunnel answers a 4- or 16-octet identifier as an address.
           attrs['pmsi'] = { 'tunnel_type' => t[:tunnel_type].to_s, 'label' => t[:label], 'identifier' => id }
         end
       end
