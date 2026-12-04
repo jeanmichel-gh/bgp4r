@@ -47,6 +47,10 @@ module BGP
       # Section 3.2.1: a Transposition Length "MUST be less than or equal
       # to 20" for a label field of RFC 8277, whose Label Value is 20 bits.
       LABEL_BITS = 20
+      # Section 6: EVPN's label fields are 24 bits, and "the Transposition
+      # Length MUST be less than or equal to 24 and less than or equal to
+      # the FL".
+      EVPN_LABEL_BITS = 24
 
       # Behaviours that take no argument, so a SID of theirs with an
       # Argument length is one this cannot be sure how to use. RFC 8986
@@ -78,28 +82,36 @@ module BGP
       #
       # Sections 3.1 and 7: only the first L3 Service TLV counts, and
       # only its first SID Information sub-TLV is read here.
-      def self.of(pa, labels)
+      #
+      # With l2, the SRv6 L2 Service TLV an EVPN route carries instead
+      # (section 6), and labels the route's 24-bit field: Label1 for type
+      # 2, the PMSI Tunnel's label for type 3. The same rules, the same
+      # first-instance-only reading (section 7), and 24 bits for 20.
+      def self.of(pa, labels, l2: false)
         return nil unless pa && pa.has?(BGP::Prefix_sid)
-        tlv = pa[BGP::Prefix_sid].srv6_l3_service or return nil
+        psid = pa[BGP::Prefix_sid]
+        tlv = (l2 ? psid.srv6_l2_service : psid.srv6_l3_service) or return nil
         info = tlv.sid_information
-        return new(nil, nil, nil, false, 'an SRv6 L3 Service TLV with no SID Information') unless info
+        return new(nil, nil, nil, false, "an SRv6 #{l2 ? 'L2' : 'L3'} Service TLV with no SID Information") unless info
         st = info.structure
         h = st && structure_hash(st)
         transposed = !!(st && st.transposed?)
-        why = invalid(info, st, labels)
-        sid = !why && transposed ? info.sid_with(Array(labels).first) : info.sid
+        width = l2 ? EVPN_LABEL_BITS : LABEL_BITS
+        why = invalid(info, st, labels, width)
+        sid = !why && transposed ? info.sid_with(Array(labels).first, width: width) : info.sid
         new(sid, info.behavior, h, transposed, why)
       end
 
       # Why info, with its structure st, cannot be used, or nil. Section
-      # 7's conditions, and section 3.2.1's for the Argument.
-      def self.invalid(info, st, labels)
+      # 7's conditions, and section 3.2.1's for the Argument. width is
+      # the label field's, 20 or EVPN's 24.
+      def self.invalid(info, st, labels, width = LABEL_BITS)
         if st
           sum = st.block + st.node + st.function + st.argument
           return "the SID Structure's lengths add up to #{sum} bits, more than 128 (section 7)" if sum > 128
           if st.transposed?
-            if st.transposition_length > LABEL_BITS
-              return "a Transposition Length of #{st.transposition_length}, more than #{LABEL_BITS} (section 7)"
+            if st.transposition_length > width
+              return "a Transposition Length of #{st.transposition_length}, more than #{width} (section 7)"
             end
             if st.transposition_offset + st.transposition_length > sum
               return "Transposition Offset #{st.transposition_offset} and Length #{st.transposition_length} " \

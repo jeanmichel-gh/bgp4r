@@ -435,10 +435,25 @@ master names the behaviours only), so none is a lab (question 8).
    `IPV6_PMTUDISC_DO`, `vni.sids`, `sid` on `mac.add` and
    `vni.flood.add`, `show.transport` for SIDs, counters; the measurements
    above as tests in network namespaces.
+
+   **As built, vtep4r #24.** As above, with `srv6: { source: }` in
+   vtep4rd's file for the address it sends from, `show.sids`, and
+   `encap` on every `show.transport` row. vtep4r `docs/srv6.md`.
 1. **bgp4r: SRv6 MAC-VRFs.** `encapsulation: srv6`, the two SIDs and
    their `local` routes in `Daemon::Srv6`, receiving and exporting,
    decision 6 for all three encapsulations, the resolvability check,
    vtep4rd's orders, the views.
+
+   **As built.** As above, and three things the design did not say:
+   - An IPv6 Ingress Replication Tunnel Identifier read back as hex,
+     where `Pmsi_tunnel` read only a 4-octet one as an address. It reads
+     16 octets as IPv6 now (RFC 6514 section 5, RFC 6515 section 4.2).
+   - `show.evpn` rows, received and our own, carry `srv6` in show.vpn's
+     shape; `show.srv6_sids` rows of a MAC-VRF carry `macvrf`.
+   - `test/functional/lab/evpn_srv6_netns_test.rb` runs two bgp4rd and
+     two vtep4rd, the real program, in network namespaces and pings
+     across MAC-VRF 100. CI checks vtep4r and datalink-socket out beside
+     bgp4r for it, as bfd4r is.
 2. **bgp4r: faults, generator, interop.** The `BGP::Fault::SRV6` EVPN
    cases, bgp4r-sim's EVPN `srv6` spec, the GoBGP transit test,
    `coverage_matrix.rb`.

@@ -334,6 +334,21 @@ jobs:
         run: |
           sudo -E env "PATH=$PATH" LAB_REQUIRE_NETNS=1 \
             bundle exec ruby -I. test/functional/lab/srv6_pe_netns_test.rb
+      # And EVPN over SRv6 (docs/design/evpn-srv6.md): two bgp4rd PEs
+      # driving two vtep4rd, the real program, which carries the frames.
+      # vtep4r and its datalink-socket are checked out beside bgp4r, as
+      # bfd4r is; LAB_REQUIRE_VTEP4R makes a missing one a failure.
+      - name: vtep4r and datalink-socket beside bgp4r
+        if: matrix.netns
+        run: |
+          git clone -q --depth 1 https://github.com/jeanmichel-gh/vtep4r "$GITHUB_WORKSPACE/../vtep4r"
+          git clone -q --depth 1 https://github.com/jeanmichel-gh/datalink-socket "$GITHUB_WORKSPACE/../datalink-socket"
+      - name: EVPN over SRv6 in network namespaces
+        if: matrix.netns
+        shell: bash
+        run: |
+          sudo -E env "PATH=$PATH" LAB_REQUIRE_NETNS=1 LAB_REQUIRE_VTEP4R=1 \
+            bundle exec ruby -I. test/functional/lab/evpn_srv6_netns_test.rb
       - name: Show test failures as an annotation
         if: failure()
         shell: bash

@@ -35,14 +35,17 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
   STATIC = { 'prefix' => 'fc00:0:1::/48', 'structure' => { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0 } }.freeze
 
   # The kernel's seg6local routes, as `ip -j -6 route show proto bgp`
-  # answers them, and strict mode.
+  # answers them, and strict mode; and its local routes, the MAC-VRFs'
+  # SIDs, as `ip -j -6 route show table local proto bgp` answers them
+  # (measured, iproute2 6.19).
   class Kernel
-    attr_reader :sent, :sids
+    attr_reader :sent, :sids, :locals
     attr_accessor :strict, :refuse, :main_as_name
 
     def initialize
       @sent = []
       @sids = {}
+      @locals = []
       @strict = '1'
     end
 
@@ -60,6 +63,14 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
       in ['ip', '-6', 'route', 'replace', sid, 'encap', 'seg6local', 'action', action, 'vrftable', table, 'dev', dev, 'proto', 'bgp']
         return result(argv, 2, "Error: Table has no associated VRF device.\n") if @refuse == dev
         @sids[sid] = [action, table, dev]
+        result(argv, 0, '')
+      in ['ip', '-j', '-6', 'route', 'show', 'table', 'local', 'proto', 'bgp']
+        result(argv, 0, JSON.generate(@locals.collect { |s| { 'type' => 'local', 'dst' => s, 'dev' => 'lo' } }))
+      in ['ip', '-6', 'route', 'replace', 'local', sid, 'dev', 'lo', 'proto', 'bgp']
+        @locals |= [sid]
+        result(argv, 0, '')
+      in ['ip', '-6', 'route', 'del', 'local', sid, 'dev', 'lo', 'proto', 'bgp']
+        @locals.delete(sid)
         result(argv, 0, '')
       in ['ip', '-6', '-j', 'route', 'get', 'fibmatch', sid]
         @fibmatch ? result(argv, 0, @fibmatch) : result(argv, 2, "RTNETLINK answers: Network is unreachable\n")
@@ -227,6 +238,76 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
     assert_match(/\Athe kernel refused it: Error: Table has no associated VRF device/, s.rows[1]['state'])
   end
 
+  # EVPN over SRv6 (docs/design/evpn-srv6.md, decisions 2 and 4): two
+  # SIDs per SRv6 MAC-VRF, after the VRFs', each a local route.
+
+  def macvrfs
+    BGP::Rib::Macvrf.list([{ 'vni' => 100, 'encapsulation' => 'srv6' }, { 'vni' => 200 },
+                           { 'vni' => 300, 'encapsulation' => 'srv6' }], address: '10.255.0.1', as: 65000)
+  end
+
+  def test_srv6_macvrfs_get_two_sids_each_after_the_vrfs
+    s = srv6({ 'locator' => STATIC })
+    s.add_macvrfs(macvrfs).start
+    assert_equal(%w[fc00:0:1:e000:: fc00:0:1:e001:: fc00:0:1:e002::], @kernel.sids.keys, "the VRFs' SIDs do not move")
+    assert_equal(%w[fc00:0:1:e003:: fc00:0:1:e004:: fc00:0:1:e005:: fc00:0:1:e006::], @kernel.locals)
+    assert_include(@kernel.sent, 'ip -6 route replace local fc00:0:1:e003:: dev lo proto bgp')
+    assert_equal([['fc00:0:1:e003::', 'End.DT2U', 100, nil, 'installed'], ['fc00:0:1:e004::', 'End.DT2M', 100, nil, 'installed'],
+                  ['fc00:0:1:e005::', 'End.DT2U', 300, nil, 'installed'], ['fc00:0:1:e006::', 'End.DT2M', 300, nil, 'installed']],
+                 s.rows.select { |r| r['macvrf'] }.collect { |r| r.values_at('sid', 'behavior', 'macvrf', 'vrf', 'state') })
+    assert_equal({ 'unicast' => { 'sid' => 'fc00:0:1:e003::', 'behavior' => 'End.DT2U', 'structure' => [32, 16, 16, 0] },
+                   'bum' => { 'sid' => 'fc00:0:1:e004::', 'behavior' => 'End.DT2M', 'structure' => [32, 16, 16, 0] } },
+                 s.macvrf_sids(100))
+    assert_nil(s.macvrf_sids(200), 'a VXLAN MAC-VRF has none')
+    assert_nil(s.rows.find { |r| r['vrf'] == 'A' }['macvrf'], 'a VRF row has no macvrf')
+    assert_nil(s.vrf_srv6(nil), 'no VRF row answers for a MAC-VRF')
+  end
+
+  # A local route needs no VRF, so strict mode holds back only the
+  # vrftable SIDs.
+  def test_with_strict_mode_off_the_macvrf_sids_are_still_installed
+    @kernel.strict = '0'
+    s = srv6({ 'locator' => STATIC })
+    s.add_macvrfs(macvrfs).start
+    assert_equal({}, @kernel.sids)
+    assert_equal(4, @kernel.locals.size)
+    assert_not_nil(s.macvrf_sids(100))
+    assert_match(/strict_mode is 0/, s.rows.first['state'])
+  end
+
+  # Read back, as for a VRF's SID: one removed by hand is put back, a
+  # quiet sync sends nothing, and stop removes them.
+  def test_a_macvrf_sid_removed_by_hand_is_put_back_and_stop_removes_them
+    s = srv6({ 'locator' => STATIC })
+    s.add_macvrfs(macvrfs).start
+    @kernel.sent.clear
+    s.sync!
+    assert_equal([], @kernel.sent, 'nothing to do')
+    @kernel.locals.delete('fc00:0:1:e004::')
+    s.sync!
+    assert_equal(['ip -6 route replace local fc00:0:1:e004:: dev lo proto bgp'], @kernel.sent)
+    s.stop
+    assert_equal([], @kernel.locals)
+    @srv6 = nil
+  end
+
+  # Decision 5: transposed, the function at the top of the 24-bit field;
+  # otherwise the SID whole and Implicit NULL, 0x000030 (RFC 9252
+  # section 6.2).
+  def test_the_l2_prefix_sid
+    sid = { 'sid' => 'fc00:0:1:e001::', 'behavior' => 'End.DT2U', 'structure' => [32, 16, 16, 0] }
+    psid, field = BGP::Daemon::Srv6.l2_prefix_sid(sid, true)
+    assert_equal(0xe00100, field, 'measured in the spec: 0xe001 gives 0xe00100')
+    info = psid.srv6_l2_service.sid_information
+    assert_equal(['fc00:0:1::', 23, 16, 48], [info.sid, info.behavior, info.structure.transposition_length,
+                                              info.structure.transposition_offset])
+    assert_nil(psid.srv6_l3_service)
+    psid, field = BGP::Daemon::Srv6.l2_prefix_sid(sid, false)
+    assert_equal(0x000030, field)
+    info = psid.srv6_l2_service.sid_information
+    assert_equal(['fc00:0:1:e001::', 0, 0], [info.sid, info.structure.transposition_length, info.structure.transposition_offset])
+  end
+
   def test_stop_removes_what_it_installed
     s = srv6({ 'locator' => STATIC }).start
     s.stop
@@ -335,6 +416,20 @@ class TestBgpDaemonSrv6 < Test::Unit::TestCase
 
   VPN4 = ['mbgp_ipv4_mpls_vpn_unicast'].freeze
   ENH = { 'extended_nexthop' => [1, 128, 2] }.freeze
+
+  # An SRv6 MAC-VRF needs an srv6: block and an IPv6 address; given both,
+  # the PE gives it its two SIDs at start, after the VRFs'.
+  def test_what_an_srv6_macvrf_needs
+    mv = { 'macvrfs' => [{ 'vni' => 100, 'encapsulation' => 'srv6' }], 'evpn' => { 'vtep' => '/nonexistent' } }
+    assert_equal('macvrf 100: encapsulation srv6 needs an srv6: block', speaker_refused({}, mv))
+    assert_match(/macvrf 100: encapsulation srv6 needs an IPv6 address: srv6: next_hop/,
+                 speaker_refused({}, mv.merge('srv6' => { 'locator' => STATIC })))
+    sp = speaker({}, mv.merge('srv6' => { 'locator' => STATIC, 'next_hop' => 'fc00:0:1::1' }))
+    assert_equal('fc00:0:1::1', sp.evpn_srv6_address)
+    sp.srv6.sync!
+    assert_equal(%w[fc00:0:1:e000:: fc00:0:1:e001::], @kernel.locals)
+    assert_equal('End.DT2M', sp.srv6.macvrf_sids(100)['bum']['behavior'])
+  end
 
   def test_what_a_neighbor_s_srv6_needs
     assert_equal('neighbor fc00:12::2: srv6 is true or false, not "yes"', speaker_refused('srv6' => 'yes'))

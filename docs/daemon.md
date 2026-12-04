@@ -1222,7 +1222,7 @@ evpn:
   labels: { start: 25000, size: 1000 }   # this PE's labels; may not overlap l3vpn: labels
 macvrfs:
   - vni: 300                             # vtep4rd's bridge domain, which must be encap mpls
-    encapsulation: mpls                  # vxlan, the default, or mpls
+    encapsulation: mpls                  # vxlan, the default, mpls or srv6
 ```
 
 - **Two labels each**, unicast then BUM, from `evpn: labels:` in the
@@ -1245,6 +1245,57 @@ macvrfs:
   from an MPLS PE into its VXLAN VNIs, with or without an Encapsulation
   community naming MPLS, and sends them VXLAN (vtep4r `docs/mpls.md`).
   An FRR VXLAN leaf must not share a Route Target with an MPLS MAC-VRF.
+
+**MAC-VRFs over SRv6** (`docs/design/evpn-srv6.md`, pull request 1).
+A MAC-VRF with `encapsulation: srv6` carries its frames over SRv6
+through vtep4rd's SRv6 edge (vtep4r `docs/srv6.md`, since vtep4r #24),
+which sends each frame to the far PE's SID and lets the kernel route
+it:
+
+```yaml
+srv6:
+  locator: main                          # srv6-services.md's block, unchanged
+  next_hop: fc00:0:1::1                  # the PE's IPv6 address
+macvrfs:
+  - vni: 100                             # vtep4rd's bridge domain, which must be encap srv6
+    encapsulation: srv6
+neighbors:
+  - address: fc00:0:9::1
+    srv6: true                           # gets the SRv6 routes; one without gets none
+```
+
+- **Two SIDs each**, End.DT2U for unicast and End.DT2M for BUM (RFC
+  8986 sections 4.11 and 4.12), from `srv6: functions` after the VRFs'
+  and the global table's, so adding a MAC-VRF moves no SID a PE gives
+  out today. Each is a local route, `ip -6 route replace local SID dev
+  lo proto bgp`, since the kernel has neither behaviour: it hands the
+  packet up and vtep4rd's raw socket reads it. A local route needs no
+  VRF, so `net.vrf.strict_mode` does not hold one back. They are in
+  `show.srv6_sids` with `macvrf` set, read back and put back at each
+  sync, and given to vtep4rd with `vni.sids`.
+- **Exporting.** The next hop, type 3's Originating Router's IP and its
+  PMSI Tunnel Identifier are `srv6: next_hop` (else an IPv6
+  `local_address`); Label1 and the PMSI label carry the function at the
+  top of the 24-bit field, or 0x000030 with `transposition: false`; the
+  Prefix-SID carries the SRv6 L2 Service TLV (RFC 9252 sections 6.2 and
+  6.3); there is no Encapsulation community. Only a neighbor with `srv6:
+  true` gets these routes (section 3.2.1's per-neighbor control).
+- **Receiving.** A route must carry an L2 Service TLV, or it is `invalid`
+  `encapsulation`; the far PE's SID, put back together from the 24-bit
+  field when transposed, goes to vtep4rd whole with `mac.add` and
+  `vni.flood.add`. A VXLAN or MPLS MAC-VRF sets aside a route with an L2
+  Service TLV as `encapsulation` (the spec's decision 6). A SID section 7
+  refuses is `srv6_sid_invalid` and one that does not resolve, no route
+  or only a default route, `srv6_sid_unreachable`: either keeps the
+  route out of the EVPN table's best path selection, and the SID's route
+  is asked again every 2 seconds.
+- **vtep4rd** must have the VNI in `evpn` mode as `encap: srv6`, and
+  `srv6: { source: }` the PE's IPv6 address; otherwise `vtep_state`
+  `encap` in `show.macvrfs`.
+- **No released router is a data plane peer**: FRR 10.7.1 has no EVPN
+  over SRv6 and its VXLAN leaf reads an SRv6 PE's routes as VXLAN, so an
+  FRR VXLAN leaf must not share a Route Target with an SRv6 MAC-VRF
+  either (the spec's "Measured").
 
 **MAC Mobility** (RFC 7432 section 15). Each MAC has one place: a port
 here, or one remote VTEP. A MAC first learned here is sent with no MAC
@@ -1493,10 +1544,10 @@ below.
 | `show.unreachability` | Unreachability reports, SAFI 81 and EVPN route type 254: those this speaker makes, and those received per peer, with their reporters | built |
 | `show.vpn` | the VPN-IPv4 and VPN-IPv6 routes received (AFI 1 and 2 / SAFI 128), one row each: RD, prefix, peer, next hop, labels, Route Targets, Site of Origin (`soo`), `originator_id` and `cluster_list`, best; and those this PE sends, with peer null, reason `local` and their `vrf`. A route with an SRv6 L3 Service TLV (RFC 9252) has `srv6`: `sid` (whole, put back together when transposed), `behavior`, `structure`, `transposed`, and `invalid` when section 7 makes it ineligible. An own row has `srv6` too when the route goes to an `srv6: true` neighbor, the SID as sent, and keeps its MPLS `labels` | built |
 | `show.vpn_labels` | each exporting VRF's label: label, VRF, the action, installed or why not | built |
-| `show.srv6_sids` | each SRv6 SID this PE gives out: SID, function, behaviour, VRF, table, family, installed or why not. `show.status` gains `srv6`, the locator, its prefix, structure and source. docs/design/srv6-services.md, pull request 4 | built |
+| `show.srv6_sids` | each SRv6 SID this PE gives out: SID, function, behaviour, VRF, table, family, installed or why not; a MAC-VRF's two, End.DT2U and End.DT2M, carry `macvrf`, its VNI (docs/design/evpn-srv6.md). `show.status` gains `srv6`, the locator, its prefix, structure and source. docs/design/srv6-services.md, pull request 4 | built |
 | `show.evpn` | the EVPN routes received, types 2 and 3 (AFI 25 / SAFI 70), one row per path: RD, type, key fields, originator, VNI, `label` (the field's high 20 bits, the label over MPLS), next hop, Route Targets, encapsulation, MAC Mobility, PMSI Tunnel, best; `route_type`, `rd` and `mac` narrow it. With MAC-VRFs, `imported` (their VNIs), `valid` and `invalid` (why not installed). docs/design/evpn.md, pull requests 1 and 2 | built |
-| `show.macvrfs` | the MAC-VRFs: VNI, RD, Route Targets, vtep4rd's state for the VNI, the flood VTEPs, the local and remote MAC counts, `encapsulation`; over MPLS also `labels` (ours) and `flood_labels` (each flood VTEP's BUM label). docs/design/evpn.md, pull request 2; docs/design/evpn-mpls.md, pull request 1 | built |
-| `show.macvrf` | one MAC-VRF's MACs, `vni` required: the remote ones from type 2 routes, with their VTEP and sequence (and over MPLS their `label`), and the local ones vtep4rd learned on its ports; a port MAC that a remote route won is remote from the sync that tells vtep4rd, not local beside it until the next | built |
+| `show.macvrfs` | the MAC-VRFs: VNI, RD, Route Targets, vtep4rd's state for the VNI, the flood VTEPs, the local and remote MAC counts, `encapsulation`; over MPLS also `labels` (ours) and `flood_labels` (each flood VTEP's BUM label); over SRv6 `sids` (ours, nil until installed) and `flood_sids` (each flood VTEP's End.DT2M SID). docs/design/evpn.md, pull request 2; docs/design/evpn-mpls.md, pull request 1 | built |
+| `show.macvrf` | one MAC-VRF's MACs, `vni` required: the remote ones from type 2 routes, with their VTEP and sequence (and over MPLS their `label`, over SRv6 their `sid`), and the local ones vtep4rd learned on its ports; a port MAC that a remote route won is remote from the sync that tells vtep4rd, not local beside it until the next | built |
 | `show.vrfs` | the VRFs: name, table, RD, Route Targets, the device's state, routes imported and installed; with an `srv6:` block, each VRF that gives out a SID has `srv6`: `sid`, `behavior` and `state` (installed, or why not), or a list of those with `family` under `srv6: per_af` | built |
 | `show.vrf` | each VRF's imported routes: what is pushed, where it goes, installed or why not; `vrf` picks one. A route over SRv6 has `transport` `srv6`, its `sid` and `mode` (`encap`), and the gateway and device of the kernel's route to the SID | built |
 | `show.rpki` | the RTR caches of `rpki:`, one row each: address, port, preference, state, Session ID, serial, VRP counts, the three intervals (docs/rpki.md) | built |

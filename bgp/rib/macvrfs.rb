@@ -54,6 +54,16 @@ module BGP
     # one that is absent or reserved (0 to 15, RFC 3032 section 2.1) is
     # `label`, since vtep4rd could not push it.
     #
+    # **Over SRv6** (docs/design/evpn-srv6.md, "Receiving" and decision
+    # 6): the route must carry an SRv6 L2 Service TLV, or it is
+    # `encapsulation`; there is no VNI to match, and the remote PE's SID,
+    # composed with the 24-bit field when transposed, goes to vtep4rd
+    # whole. A VXLAN or MPLS MAC-VRF sets aside a route with an L2
+    # Service TLV as `encapsulation`, since its label field is not a VNI
+    # or a label. A SID section 7 refuses, or one that does not resolve,
+    # keeps the route out of the EVPN table's best path selection
+    # (decision 7), so it never reaches a MAC-VRF.
+    #
     # **Type 3** gives a flood VTEP, the PMSI Tunnel Identifier, which RFC
     # 7432 section 11.2 sets "to a routable address of the PE". **Type 2**
     # gives a MAC behind its next hop, "the IPv4 or IPv6 address of the
@@ -85,13 +95,16 @@ module BGP
 
       # A MAC behind a VTEP: a remote route, or this PE's own for a
       # comparison. route is the EvpnRoute, nil for ours.
-      Remote = Struct.new(:mac, :vtep, :seq, :sticky, :route, :since, :label)
+      # Over SRv6, sid is the remote PE's End.DT2U SID, whole.
+      Remote = Struct.new(:mac, :vtep, :seq, :sticky, :route, :since, :label, :sid)
 
       # A route this PE sends (Exporting, steps 1 and 2). type 3 has no
       # mac; seq is nil for a type 2 route with no MAC Mobility community.
       # Over MPLS, encapsulation is 'mpls' and label the MAC-VRF's unicast
-      # label for type 2, its BUM label for type 3.
-      Export = Struct.new(:vni, :rd, :route_type, :mac, :seq, :route_targets, :encapsulation, :label) do
+      # label for type 2, its BUM label for type 3. Over SRv6, encapsulation
+      # is 'srv6' and srv6 the SID it is sent with, as Daemon::Srv6#sid_for
+      # answers one: End.DT2U for type 2, End.DT2M for type 3.
+      Export = Struct.new(:vni, :rd, :route_type, :mac, :seq, :route_targets, :encapsulation, :label, :srv6) do
         def key ; [rd, route_type, mac] ; end
       end
 
@@ -99,8 +112,9 @@ module BGP
       # since when.
       Adv = Struct.new(:seq, :since)
 
-      # flood_labels: over MPLS, each flood VTEP's BUM label.
-      Plan = Struct.new(:flood, :macs, :reasons, :flood_labels)
+      # flood_labels: over MPLS, each flood VTEP's BUM label; flood_sids
+      # over SRv6, each one's End.DT2M SID.
+      Plan = Struct.new(:flood, :macs, :reasons, :flood_labels, :flood_sids)
 
       KIND = BGP::Events.register_kind(:evpn)
 
@@ -113,10 +127,13 @@ module BGP
 
       attr_reader :macvrfs, :address, :moves_limit, :seconds, :hold, :seq_memory
 
-      # address: this VTEP's address, local_address.
+      # address: this VTEP's address, local_address. srv6: the
+      # Daemon::Srv6 that gives out the SRv6 MAC-VRFs' SIDs, and
+      # srv6_address the PE's IPv6 address an SRv6 route carries, or nil.
       def initialize(table:, macvrfs:, vtep:, address:, logger: nil, events: nil, clock: -> { Time.now },
-                     moves: MOVES, seconds: SECONDS, hold: HOLD, seq_memory: nil)
+                     moves: MOVES, seconds: SECONDS, hold: HOLD, seq_memory: nil, srv6: nil, srv6_address: nil)
         @table, @macvrfs, @vtep, @address = table, macvrfs, vtep, address
+        @srv6, @srv6_address = srv6, srv6_address
         @logger, @events, @clock = logger, events, clock
         @moves_limit, @seconds, @hold = moves, seconds, hold
         @seq_memory = seq_memory || seconds
@@ -178,9 +195,13 @@ module BGP
           @macvrfs.flat_map do |m|
             next [] unless exporting?(m.vni)
             labels = m.labels || {}
-            [Export.new(m.vni, m.rd, 3, nil, nil, m.export, m.encapsulation, labels['bum'])] +
+            # Over SRv6, nothing until both SIDs are installed: a route
+            # with no SID cannot be sent (Daemon::Srv6#sid_for).
+            sids = m.srv6? ? @srv6&.macvrf_sids(m.vni) : {}
+            next [] unless sids
+            [Export.new(m.vni, m.rd, 3, nil, nil, m.export, m.encapsulation, labels['bum'], sids['bum'])] +
               @adv.select { |(v, _), _| v == m.vni }.collect do |(_, mac), a|
-                Export.new(m.vni, m.rd, 2, mac, a.seq, m.export, m.encapsulation, labels['unicast'])
+                Export.new(m.vni, m.rd, 2, mac, a.seq, m.export, m.encapsulation, labels['unicast'], sids['unicast'])
               end
           end
         end
@@ -207,6 +228,9 @@ module BGP
                     'macs_remote' => @installed.fetch(m.vni, {}).size,
                     'duplicates' => @dup.count { |(v, _), _| v == m.vni },
                     'encapsulation' => m.encapsulation }
+            if m.srv6?
+              next row.merge('sids' => our_sids(m.vni), 'flood_sids' => seen.fetch('flood_sids', {}))
+            end
             next row unless m.mpls?
             row.merge('labels' => m.labels, 'flood_labels' => seen.fetch('flood_labels', {}))
           end
@@ -223,6 +247,7 @@ module BGP
           rows = @installed.fetch(vni, {}).values.collect do |r|
             extra = { 'vtep' => r.vtep, 'seq' => r.seq, 'sticky' => r.sticky, 'since' => stamp(r.since) }
             extra['label'] = r.label if r.label
+            extra['sid'] = r.sid if r.sid
             mac_row(vni, r.mac, 'remote', now, extra)
           end
           @seen.fetch(vni, {}).fetch('local', []).each do |r|
@@ -261,6 +286,13 @@ module BGP
 
       private
 
+      # A MAC-VRF's two SIDs as addresses, { 'unicast' =>, 'bum' => }, or
+      # nil until both are installed.
+      def our_sids(vni)
+        s = @srv6&.macvrf_sids(vni) or return nil
+        { 'unicast' => s['unicast']['sid'], 'bum' => s['bum']['sid'] }
+      end
+
       def mac_row(vni, mac, place, now, extra = {})
         key = [vni, mac]
         { 'mac' => mac, 'place' => place, 'vtep' => nil, 'port' => nil, 'seq' => nil, 'sticky' => false,
@@ -276,7 +308,7 @@ module BGP
       end
 
       def plan(m, winners, now)
-        flood, macs, reasons, labels = [], {}, {}, {}
+        flood, macs, reasons, labels, sids = [], {}, {}, {}, {}
         winners.each do |v|
           next unless [2, 3].include?(v.route_type) && m.imports?(v.route_targets)
           reason = invalid(v, m)
@@ -286,17 +318,25 @@ module BGP
             id = v.pmsi_row['id']
             flood << id
             labels[id] = v.label if m.mpls?
+            sids[id] = v.srv6.sid if m.srv6?
           else
             seq, sticky = v.mobility || [0, false]
-            r = Remote.new(v.mac, v.route.next_hop.to_s, seq, sticky, v, nil, (v.label if m.mpls?))
+            r = Remote.new(v.mac, v.route.next_hop.to_s, seq, sticky, v, nil, (v.label if m.mpls?),
+                           (v.srv6.sid if m.srv6?))
             macs[v.mac] = r if macs[v.mac].nil? || Macvrfs.prefer?(r, macs[v.mac])
           end
         end
-        @plans[m.vni] = Plan.new(flood.uniq.sort, macs, reasons, labels)
+        @plans[m.vni] = Plan.new(flood.uniq.sort, macs, reasons, labels, sids)
       end
 
+      # Decision 6 of docs/design/evpn-srv6.md: each kind refuses the
+      # others' routes. An SRv6 route is the one with an L2 Service TLV.
       def invalid(v, m)
-        if m.mpls?
+        if m.srv6?
+          return 'encapsulation' unless v.srv6
+        elsif v.srv6
+          return 'encapsulation'
+        elsif m.mpls?
           return 'encapsulation' unless v.encap.nil? || v.encap == 'MPLS'
         else
           return 'encapsulation' unless v.encap == 'VXLAN'
@@ -306,11 +346,11 @@ module BGP
         return 'pmsi' if v.route_type == 3 && !(p && p['type'] == 'ingress_replication')
         if m.mpls?
           return 'label' unless v.label && v.label >= 16
-        else
+        elsif !m.srv6?
           return 'vni' unless v.vni == m.vni
         end
         return 'esi' if v.route_type == 2 && !v.esi.to_s.match?(/\A[0:]*\z/)
-        return 'own' if (v.route_type == 3 ? p['id'] : v.route.next_hop.to_s) == @address
+        return 'own' if [@address, @srv6_address].compact.include?(v.route_type == 3 ? p['id'] : v.route.next_hop.to_s)
         nil
       end
 
@@ -339,7 +379,8 @@ module BGP
           # in show.macvrf or in what the hold decides from.
           local = local.reject { |r| install.key?(r['mac'].to_s.downcase) }
           @held[m.vni] = [now, local]
-          @seen[m.vni] = { 'flood' => plan.flood, 'local' => local, 'flood_labels' => plan.flood_labels }
+          @seen[m.vni] = { 'flood' => plan.flood, 'local' => local, 'flood_labels' => plan.flood_labels,
+                           'flood_sids' => plan.flood_sids }
           @state[m.vni] = ['ok', nil]
         rescue StandardError => e
           lost(m, plan, now, 'error', "vtep4rd: #{e.message}")
@@ -485,19 +526,23 @@ module BGP
       end
 
       # Sends vtep4rd the difference for one VNI: over MPLS our two labels
-      # first, then the flood list, then the MACs. Over MPLS a flood VTEP
-      # or a MAC whose label changed is sent again. A duplicate MAC is left
-      # as it is.
+      # first, over SRv6 our two SIDs, then the flood list, then the MACs.
+      # Over MPLS or SRv6 a flood VTEP or a MAC whose label or SID changed
+      # is sent again. A duplicate MAC is left as it is.
       def push(m, plan, row, api, install)
         have = Array(row['remote_vteps']).collect(&:to_s)
         if m.mpls? && row['labels'].to_h.transform_keys(&:to_s) != m.labels
           order('vni.labels', 'vni' => m.vni, 'unicast' => m.labels['unicast'], 'bum' => m.labels['bum'])
         end
-        if m.mpls?
-          had = row['flood_labels'].to_h.transform_keys(&:to_s)
+        if m.srv6? && (ours = our_sids(m.vni)) && row['sids'].to_h.transform_keys(&:to_s) != ours
+          order('vni.sids', 'vni' => m.vni, 'unicast' => ours['unicast'], 'bum' => ours['bum'])
+        end
+        if m.mpls? || m.srv6?
+          key, per = m.mpls? ? ['label', plan.flood_labels] : ['sid', plan.flood_sids]
+          had = row["flood_#{key}s"].to_h.transform_keys(&:to_s)
           plan.flood.each do |v|
-            next if had[v] == plan.flood_labels[v]
-            order('vni.flood.add', 'vni' => m.vni, 'vtep' => v, 'label' => plan.flood_labels[v])
+            next if had[v] == per[v]
+            order('vni.flood.add', 'vni' => m.vni, 'vtep' => v, key => per[v])
           end
         else
           (plan.flood - have).each { |v| order('vni.flood.add', 'vni' => m.vni, 'vtep' => v) }
@@ -505,9 +550,10 @@ module BGP
         (have - plan.flood).each { |v| order('vni.flood.del', 'vni' => m.vni, 'vtep' => v) }
         install.each_value do |r|
           a = api[r.mac]
-          next if a && a['vtep'].to_s == r.vtep && a['seq'].to_i == r.seq && a['label'] == r.label
+          next if a && a['vtep'].to_s == r.vtep && a['seq'].to_i == r.seq && a['label'] == r.label && a['sid'] == r.sid
           params = { 'vni' => m.vni, 'mac' => r.mac, 'vtep' => r.vtep, 'seq' => r.seq }
           params['label'] = r.label if r.label
+          params['sid'] = r.sid if r.sid
           order('mac.add', params)
         end
         (api.keys - install.keys).each do |mac|

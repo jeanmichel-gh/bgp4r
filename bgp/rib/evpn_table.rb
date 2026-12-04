@@ -55,6 +55,14 @@ module BGP
       # local_as, router_id, cluster_id: ours, for the decision process.
       def initialize(local_as:, router_id:, cluster_id: nil)
         @decision = Decision.new(local_as: local_as, router_id: router_id, cluster_id: cluster_id)
+        # RFC 9252 section 7, and section 6 by docs/design/evpn-srv6.md
+        # decision 7: an EVPN route whose SRv6 SID cannot be used, or does
+        # not resolve, is out of best path selection, as a VPN route is.
+        # The decision sees EvpnPaths, so decide says which EvpnRoute each
+        # one is.
+        @by_route = {}.compare_by_identity
+        @decision.ineligible = method(:srv6_ineligible)
+        @reach = nil
         @lock = Mutex.new
         @in = {}      # peer address => { EvpnRoute#key => Entry }
         # EvpnRoute#decision_key => { [peer address, EvpnRoute#key] => Entry }:
@@ -159,6 +167,18 @@ module BGP
       # As VpnTable#llgr=.
       def llgr=(v) ; @lock.synchronize { @decision.llgr = v } ; end
 
+      # What says whether an SRv6 SID resolves: a Daemon::Srv6::Reach, or
+      # nil, which takes every SID as resolving.
+      def reach=(v) ; @lock.synchronize { @reach = v } ; end
+
+      # Decides the keys again, as Table#revalidate decides prefixes: what
+      # Srv6::Reach calls when a SID changes sides.
+      def revalidate(keys)
+        @lock.synchronize { keys.each { |k| decide(k) } }
+        changed
+        keys
+      end
+
       # How many routes from peer are marked stale.
       def stale_size(peer)
         @lock.synchronize { (@in[peer] || {}).each_value.count(&:stale) }
@@ -253,7 +273,12 @@ module BGP
           @best.delete(key)
           @winner.delete(key)
         else
-          result = @decision.best(candidates.collect { |e| e.evpn_route.route })
+          candidates.each { |e| @by_route[e.evpn_route.route] = e.evpn_route }
+          result = begin
+            @decision.best(candidates.collect { |e| e.evpn_route.route })
+          ensure
+            @by_route.clear
+          end
           @best[key] = result
           winner = result.best && candidates.find { |e| e.evpn_route.route.equal?(result.best) }
           winner ? @winner[key] = winner.evpn_route : @winner.delete(key)
@@ -262,6 +287,15 @@ module BGP
 
       def changed
         @lock.synchronize { @listeners.dup }.each(&:call)
+      end
+
+      # The decision's ineligible hook: section 7's reasons, then the SID's
+      # route. Lock held, inside decide.
+      def srv6_ineligible(route)
+        v = @by_route[route] or return nil
+        s = v.srv6 or return nil
+        return :srv6_sid_invalid unless s.ok?
+        @reach && @reach.why_not(s.sid, v.decision_key) ? :srv6_sid_unreachable : nil
       end
 
       def row(peer, e)
@@ -283,6 +317,8 @@ module BGP
           'since' => e.since.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ') }.tap do |h|
           h['stale'] = e.stale if e.stale
           h['llgr_stale'] = true if Llgr.stale?(r.path_attribute)
+          # show.vpn's srv6, only on a route that carries an L2 Service TLV.
+          h['srv6'] = v.srv6.to_h if v.srv6
         end
       end
 

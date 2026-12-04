@@ -48,7 +48,8 @@ class TestBgpRibMacvrfs < Test::Unit::TestCase
     # flood_labels, and the orders take labels.
     def initialize(vnis)
       @vnis = vnis.to_h do |v, (mode, encap)|
-        [v, { 'mode' => mode, 'encap' => encap, 'flood' => [], 'flood_labels' => {}, 'macs' => {}, 'labels' => nil }]
+        [v, { 'mode' => mode, 'encap' => encap, 'flood' => [], 'flood_labels' => {}, 'macs' => {}, 'labels' => nil,
+              'flood_sids' => {}, 'sids' => nil }]
       end
       @orders = []
     end
@@ -62,10 +63,11 @@ class TestBgpRibMacvrfs < Test::Unit::TestCase
                                   'origin' => 'learned', 'seq' => 0, 'moves' => 0 }
     end
 
-    def api_mac(vni, mac, vtep, seq = 0, label = nil)
+    def api_mac(vni, mac, vtep, seq = 0, label = nil, sid = nil)
       @vnis[vni]['macs'][mac] = { 'mac' => mac, 'type' => 'remote', 'port' => nil, 'vtep' => vtep,
                                   'origin' => 'api', 'seq' => seq, 'moves' => 0 }
       @vnis[vni]['macs'][mac]['label'] = label if label
+      @vnis[vni]['macs'][mac]['sid'] = sid if sid
     end
 
     def restart
@@ -82,6 +84,7 @@ class TestBgpRibMacvrfs < Test::Unit::TestCase
           next row unless v['encap']
           row.merge('encap' => v['encap'])
              .merge(v['encap'] == 'mpls' ? { 'labels' => v['labels'], 'flood_labels' => v['flood_labels'].dup } : {})
+             .merge(v['encap'] == 'srv6' ? { 'sids' => v['sids'], 'flood_sids' => v['flood_sids'].dup } : {})
         end
       when 'show.macs'
         @vnis[vni]['macs'].values.collect(&:dup)
@@ -91,11 +94,14 @@ class TestBgpRibMacvrfs < Test::Unit::TestCase
         when 'vni.flood.add'
           @vnis[vni]['flood'] |= [params['vtep']]
           @vnis[vni]['flood_labels'][params['vtep']] = params['label'] if params['label']
+          @vnis[vni]['flood_sids'][params['vtep']] = params['sid'] if params['sid']
         when 'vni.flood.del'
           @vnis[vni]['flood'] -= [params['vtep']]
           @vnis[vni]['flood_labels'].delete(params['vtep'])
+          @vnis[vni]['flood_sids'].delete(params['vtep'])
         when 'vni.labels' then @vnis[vni]['labels'] = { 'unicast' => params['unicast'], 'bum' => params['bum'] }
-        when 'mac.add' then api_mac(vni, params['mac'], params['vtep'], params['seq'], params['label'])
+        when 'vni.sids' then @vnis[vni]['sids'] = { 'unicast' => params['unicast'], 'bum' => params['bum'] }
+        when 'mac.add' then api_mac(vni, params['mac'], params['vtep'], params['seq'], params['label'], params['sid'])
         when 'mac.del' then @vnis[vni]['macs'].delete(params['mac'])
         end
         {}
@@ -697,5 +703,128 @@ class TestBgpRibMacvrfs < Test::Unit::TestCase
     @m.sync!
     assert_equal([[3, nil, 'mpls', 25_001], [2, H1, 'mpls', 25_000]],
                  @m.exports.collect { |e| [e.route_type, e.mac, e.encapsulation, e.label] })
+  end
+
+  # EVPN over SRv6 (docs/design/evpn-srv6.md). MAC-VRF 400 is srv6, with
+  # this PE's End.DT2U fc00:0:1:e003:: and End.DT2M fc00:0:1:e004::; L2
+  # is fc00:0:2::1, with fc00:0:2:e003:: and fc00:0:2:e004::, sent
+  # transposed in the 24-bit field. vtep4rd has VNI 400 as srv6.
+  S1 = 'fc00:0:1::1'
+  S2 = 'fc00:0:2::1'
+  ST = [32, 16, 16, 0].freeze
+
+  # Daemon::Srv6#macvrf_sids, as the MAC-VRFs read it.
+  class FakeSrv6
+    attr_accessor :installed
+
+    def initialize ; @installed = true ; end
+
+    def macvrf_sids(vni)
+      return nil unless @installed && vni == 400
+      { 'unicast' => { 'sid' => 'fc00:0:1:e003::', 'behavior' => 'End.DT2U', 'structure' => ST },
+        'bum' => { 'sid' => 'fc00:0:1:e004::', 'behavior' => 'End.DT2M', 'structure' => ST } }
+    end
+  end
+
+  def srv6_setup(vtep_encap: 'srv6')
+    @vtep = FakeVtep.new(400 => ['evpn', vtep_encap])
+    @srv6 = FakeSrv6.new
+    list = BGP::Rib::Macvrf.list([{ 'vni' => 400, 'encapsulation' => 'srv6', 'import' => ['65000:400'],
+                                    'export' => ['65000:400'] }], address: L1, as: 65000)
+    @m = BGP::Rib::Macvrfs.new(table: @t, macvrfs: list, vtep: @vtep, address: L1, events: @events, clock: -> { @now },
+                               srv6: @srv6, srv6_address: S1)
+  end
+
+  # The L2 Service TLV with the function transposed, as a PE sends it.
+  def l2(behavior, sid = 'fc00:0:2::')
+    i = BGP::Prefix_sid::Srv6_sid_information.new(sid, behavior, BGP::Prefix_sid::Srv6_sid_structure.new(*ST, 16, 48))
+    BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l2_service.new(i))
+  end
+
+  def srv6_type2(rd, mac, field)
+    { :mac_ip_advertisement => { :rd => rd, :ethernet_tag_id => 0, :mac => mac, :label1 => label1(field) } }
+  end
+
+  # Type 3 and type 2 from L2 over SRv6, both through the wire.
+  def srv6_routes(from = S2, rd = [L2, 400])
+    send_routes(L2, [type3(rd, from)], nh: from, pmsi: [ir(from, 0xe00400), l2('End.DT2M')], ecs: ecs(rt: 400, encap: nil))
+    send_routes(L2, [srv6_type2(rd, H2, 0xe00300)], nh: from, pmsi: l2('End.DT2U'), ecs: ecs(rt: 400, encap: nil))
+  end
+
+  def test_over_srv6_our_sids_go_to_vtep4rd_first
+    srv6_setup
+    @m.sync!
+    assert_equal([['vni.sids', { 'vni' => 400, 'unicast' => 'fc00:0:1:e003::', 'bum' => 'fc00:0:1:e004::' }]], @vtep.orders)
+    @m.sync!
+    assert_equal(1, @vtep.orders.size, 'not sent again while vtep4rd has them')
+  end
+
+  # Receiving: the remote PE's SIDs, composed with the 24-bit field, go
+  # to vtep4rd whole; no VNI is matched, no community is needed.
+  def test_over_srv6_a_remote_pes_sids_go_to_vtep4rd
+    srv6_setup
+    srv6_routes
+    assert_include(@vtep.orders, ['vni.flood.add', { 'vni' => 400, 'vtep' => S2, 'sid' => 'fc00:0:2:e004::' }])
+    assert_include(@vtep.orders, ['mac.add', { 'vni' => 400, 'mac' => H2, 'vtep' => S2, 'seq' => 0, 'sid' => 'fc00:0:2:e003::' }])
+    n = @vtep.orders.size
+    @m.sync!
+    assert_equal(n, @vtep.orders.size, 'nothing again while nothing changed')
+    assert_equal([{ 'mac' => H2, 'sid' => 'fc00:0:2:e003::' }], @m.mac_rows(400).collect { |r| r.slice('mac', 'sid') })
+    assert_equal(['srv6', { 'unicast' => 'fc00:0:1:e003::', 'bum' => 'fc00:0:1:e004::' }, { S2 => 'fc00:0:2:e004::' }],
+                 @m.rows.first.values_at('encapsulation', 'sids', 'flood_sids'))
+  end
+
+  # A remote PE whose SID moves is sent again.
+  def test_over_srv6_a_new_remote_sid_is_sent_again
+    srv6_setup
+    srv6_routes
+    send_routes(L2, [type3([L2, 400], S2)], nh: S2, pmsi: [ir(S2, 0xe00900), l2('End.DT2M')], ecs: ecs(rt: 400, encap: nil))
+    assert_equal(['vni.flood.add', { 'vni' => 400, 'vtep' => S2, 'sid' => 'fc00:0:2:e009::' }], @vtep.orders.last)
+  end
+
+  # Decision 6: each kind refuses the others' routes. An SRv6 MAC-VRF
+  # takes only a route with an L2 Service TLV; a VXLAN or MPLS one sets
+  # aside a route with one, even beside a VXLAN community.
+  def test_each_kind_refuses_the_others_routes
+    srv6_setup
+    send_routes(L2, [mpls_type2([L2, 400], H2, 26_000)], ecs: ecs(rt: 400, encap: nil))
+    assert_equal('encapsulation', evpn_row(2, "#{L2}:400", H2)['invalid'], 'an MPLS route to an SRv6 MAC-VRF')
+    send_routes(L3, [type2([L3, 401], H1, vni: 400)], ecs: ecs(rt: 400))
+    assert_equal('encapsulation', evpn_row(2, "#{L3}:401", H1)['invalid'], 'a VXLAN route to an SRv6 MAC-VRF')
+    setup
+    send_routes(L2, [type2([L2, 100], H2)], pmsi: l2('End.DT2U'))
+    assert_equal('encapsulation', evpn_row(2, "#{L2}:100", H2)['invalid'], 'an SRv6 route to a VXLAN MAC-VRF')
+    mpls_setup
+    send_routes(L2, [mpls_type2([L2, 300], H2, 26_000)], pmsi: l2('End.DT2U'), ecs: ecs(rt: 300, encap: nil))
+    assert_equal('encapsulation', evpn_row(2, "#{L2}:300", H2)['invalid'], 'an SRv6 route to an MPLS MAC-VRF')
+  end
+
+  # Ours, sent back by a reflector: the PMSI Tunnel Identifier and the
+  # next hop are this PE's IPv6 address.
+  def test_over_srv6_our_own_routes_are_own
+    srv6_setup
+    srv6_routes(S1, [L1, 400])
+    assert_equal('own', evpn_row(3, "#{L1}:400")['invalid'])
+    assert_equal('own', evpn_row(2, "#{L1}:400", H2)['invalid'])
+  end
+
+  # Exporting: each route with its SID, and nothing until both SIDs are
+  # installed (Daemon::Srv6#macvrf_sids).
+  def test_over_srv6_exports_carry_our_sids
+    srv6_setup
+    @vtep.learn(400, H1, 'eth4')
+    @m.sync!
+    assert_equal([[3, nil, 'srv6', 'fc00:0:1:e004::'], [2, H1, 'srv6', 'fc00:0:1:e003::']],
+                 @m.exports.collect { |e| [e.route_type, e.mac, e.encapsulation, e.srv6['sid']] })
+    @srv6.installed = false
+    assert_equal([], @m.exports)
+    assert_nil(@m.rows.first['sids'])
+  end
+
+  def test_over_srv6_a_vtep4rd_with_the_vni_as_mpls_is_refused
+    srv6_setup(vtep_encap: 'mpls')
+    @m.sync!
+    assert_equal([], @vtep.orders)
+    assert_equal(['encap', 'vtep4rd has it as mpls, not srv6'], @m.rows.first.values_at('vtep_state', 'error'))
   end
 end

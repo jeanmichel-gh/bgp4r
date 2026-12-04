@@ -195,11 +195,15 @@ module LabGroups
     # across them, again under sudo. About 6s. srv6_pe_netns_test is two
     # bgp4rd PEs in process with their kernels in namespaces, each
     # giving out its SID and sending its routes with it. About 8s.
+    # evpn_srv6_netns_test is EVPN over SRv6: two bgp4rd PEs and two
+    # vtep4rd, the real program from a vtep4r checkout, pinging across a
+    # MAC-VRF, again under sudo. About 12s.
     'local' => %w[
       add_path_topology_test
       bfd_frr_lab_topology_test
       bmp_lab_topology_test
       bgp4r_lab_topology_test
+      evpn_srv6_netns_test
       fib_test
       fwd_lab_netns_test
       fwd_lab_topology_test

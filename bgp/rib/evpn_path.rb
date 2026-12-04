@@ -22,6 +22,7 @@
 
 require 'bgp4r'
 require 'bgp/rib/route'
+require 'bgp/rib/srv6_service'
 
 module BGP
   module Rib
@@ -124,6 +125,16 @@ module BGP
         else
           pmsi&.label
         end
+      end
+
+      # The SRv6 service the route asks for, from its SRv6 L2 Service TLV
+      # (RFC 9252 section 6), or nil when it carries none: such a route
+      # goes over VXLAN or MPLS. The 24-bit field a transposition fills is
+      # the one vni reads whole, Label1 for type 2 and the PMSI Tunnel's
+      # label for type 3. Worked out once, as key is.
+      def srv6
+        return @srv6 if defined?(@srv6)
+        @srv6 = Srv6Service.of(route.path_attribute, [vni].compact, l2: true)
       end
 
       def pmsi

@@ -77,7 +77,7 @@ class TestBgpRibMacvrf < Test::Unit::TestCase
   def test_the_encapsulation
     assert_equal(%w[vxlan mpls], list([{ 'vni' => 1 }, { 'vni' => 2, 'encapsulation' => 'mpls' }]).collect(&:encapsulation))
     e = assert_raise(ArgumentError) { list([{ 'vni' => 1, 'encapsulation' => 'gre' }]) }
-    assert_equal('macvrf 1: encapsulation is vxlan or mpls, not "gre"', e.message)
+    assert_equal('macvrf 1: encapsulation is vxlan, mpls or srv6, not "gre"', e.message)
   end
 
   # Two labels each, unicast then BUM, in the order of the list; a VXLAN

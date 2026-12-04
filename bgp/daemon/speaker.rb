@@ -1103,7 +1103,8 @@ module BGP
         end
         build_l3vpn(config['vrfs'], config['l3vpn'], config['srv6'], arg[:ip_runner])
         build_vpn_reflector
-        build_evpn(config['macvrfs'], config['evpn'], arg[:vtep_client], (config['l3vpn'] || {})['labels'])
+        build_evpn(config['macvrfs'], config['evpn'], arg[:vtep_client], (config['l3vpn'] || {})['labels'],
+                   arg[:ip_runner])
         if config['link_state']
           @link_state_producer = LinkStateProducer.new(self, config['link_state'], :logger => @logger)
           on_established { |p| @link_state_producer.session_up(p) }
@@ -1373,6 +1374,7 @@ module BGP
         @vpn_reflector&.start
         @evpn_reflector&.start
         @evpn_sync&.start
+        @evpn_reach&.start(@evpn)
         @vtep_events&.start
         @server = listen if @peers.any? { |p| !p.active? && !p.vrf }
         # tcp_l3mdev_accept is 0, so a CE dialling in reaches only a
@@ -1405,6 +1407,7 @@ module BGP
         @vpn_reflector&.stop
         @evpn_reflector&.stop
         @vtep_events&.stop
+        @evpn_reach&.stop
         @evpn_sync&.stop
         @vtep_client&.close
         self
@@ -1878,8 +1881,9 @@ module BGP
       # MAC-VRFs: docs/design/evpn.md, pull request 2. vtep_client is a
       # test's stand-in for vtep4rd's socket.
       # l3vpn_labels: the l3vpn: labels block, which evpn: labels may not
-      # overlap (docs/design/evpn-mpls.md).
-      def build_evpn(macvrfs, evpn, vtep_client, l3vpn_labels = nil)
+      # overlap (docs/design/evpn-mpls.md). ip_runner: as build_l3vpn's,
+      # for the SRv6 SIDs' routes.
+      def build_evpn(macvrfs, evpn, vtep_client, l3vpn_labels = nil, ip_runner = nil)
         evpn ||= {}
         raise ArgumentError, 'evpn: is a mapping' unless evpn.is_a?(Hash)
         unknown = evpn.keys - EVPN_KEYS
@@ -1890,6 +1894,7 @@ module BGP
         list = BGP::Rib::Macvrf.list(macvrfs, address: address, as: @my_as)
         return if list.empty?
         BGP::Rib::Macvrf.assign_labels(list, evpn['labels'], l3vpn_labels)
+        check_srv6_macvrfs(list)
         dup = evpn['duplicate'] || {}
         raise ArgumentError, 'evpn: duplicate: is a mapping' unless dup.is_a?(Hash)
         unknown = dup.keys - DUPLICATE_KEYS
@@ -1908,13 +1913,42 @@ module BGP
           moves: positive.call(dup['moves'], BGP::Rib::Macvrfs::MOVES, 'duplicate: moves'),
           seconds: positive.call(dup['seconds'], BGP::Rib::Macvrfs::SECONDS, 'duplicate: seconds'),
           hold: positive.call(evpn['vtep_hold'], BGP::Rib::Macvrfs::HOLD, 'vtep_hold'),
-          seq_memory: evpn['seq_memory'].nil? ? nil : positive.call(evpn['seq_memory'], nil, 'seq_memory'))
+          seq_memory: evpn['seq_memory'].nil? ? nil : positive.call(evpn['seq_memory'], nil, 'seq_memory'),
+          srv6: @srv6, srv6_address: (evpn_srv6_address if list.any?(&:srv6?)))
         @evpn_sync = EvpnSync.new(@macvrfs, logger: @logger)
         @evpn.on_change { @evpn_sync.poke }
+        if list.any?(&:srv6?)
+          # docs/design/evpn-srv6.md, decisions 4 and 7: two SIDs per SRv6
+          # MAC-VRF, and a received SID that does not resolve keeps its
+          # route out of the EVPN table's decision, asked again every 2 s.
+          @srv6.add_macvrfs(list)
+          @srv6.on_change { @evpn_sync.poke }
+          @evpn_reach = Srv6::Reach.new(BGP::Rib::Fib::IpRoute.new(:table => Srv6::MAIN_TABLE, :runner => ip_runner),
+                                        :logger => @logger)
+          @evpn.reach = @evpn_reach
+        end
         @vtep_events = VtepEvents.new(path, @evpn_sync, logger: @logger) unless vtep_client
         @evpn_exporter = EvpnExporter.new(self, logger: @logger)
         @evpn_sync.after_sync { @evpn_exporter.refresh(@macvrfs.exports) }
         on_established { |p| @evpn_exporter.session_up(p) }
+      end
+
+      # The PE's IPv6 address an SRv6 EVPN route carries as its next hop,
+      # its Originating Router's IP and its PMSI Tunnel Identifier
+      # (docs/design/evpn-srv6.md, "Exporting"): srv6: next_hop, else
+      # local_address when it is IPv6; nil when neither is.
+      def evpn_srv6_address
+        @srv6 && Srv6.ipv6_of(@srv6.next_hop, @local_address)
+      end
+
+      # An SRv6 MAC-VRF needs the srv6: block that gives out its SIDs, and
+      # an IPv6 address to send its routes from.
+      def check_srv6_macvrfs(list)
+        m = list.find(&:srv6?) or return
+        raise ArgumentError, "macvrf #{m.vni}: encapsulation srv6 needs an srv6: block" unless @srv6
+        return if evpn_srv6_address
+        raise ArgumentError, "macvrf #{m.vni}: encapsulation srv6 needs an IPv6 address: srv6: next_hop, " \
+                             'or an IPv6 local_address (RFC 9252 section 6)'
       end
 
       # Pokes the MAC-VRFs' sync: after evpn.clear_duplicate.

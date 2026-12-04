@@ -306,4 +306,55 @@ class TestBgpRibEvpnTable < Test::Unit::TestCase
     assert_equal([0, 0], @t.llgr_stale('10.255.0.99'))
   end
 
+  # EVPN over SRv6, docs/design/evpn-srv6.md decision 7: a route whose
+  # SID section 7 refuses, or whose SID does not resolve, is out of the
+  # decision, as a VPN route is.
+
+  # Answers why a SID does not resolve, or nil, as Daemon::Srv6::Reach.
+  class FakeReach
+    attr_accessor :down
+
+    def initialize ; @down = [] ; end
+    def why_not(sid, _key) ; @down.include?(sid) ? "no route to SID #{sid}" : nil ; end
+  end
+
+  def l2_sid(structure = [32, 16, 16, 0, 16, 48])
+    i = BGP::Prefix_sid::Srv6_sid_information.new('fc00:0:2::', 'End.DT2U', BGP::Prefix_sid::Srv6_sid_structure.new(*structure))
+    BGP::Prefix_sid.new(BGP::Prefix_sid::Srv6_l2_service.new(i))
+  end
+
+  def srv6_ops(from, structure: [32, 16, 16, 0, 16, 48])
+    ops(from, [type2([from, 100], H2, vni: 0xe00100)], ecs: [BGP::Route_target.new(65000, 100)], attrs: [l2_sid(structure)])
+  end
+
+  def test_an_srv6_route_and_its_row
+    @t.apply('10.255.0.12', srv6_ops('10.255.0.12'))
+    r = @t.rows.first
+    assert(r['best'])
+    assert_equal({ 'sid' => 'fc00:0:2:e001::', 'behavior' => 'End.DT2U', 'transposed' => true,
+                   'structure' => { 'block' => 32, 'node' => 16, 'function' => 16, 'argument' => 0,
+                                    'transposition_length' => 16, 'transposition_offset' => 48 } }, r['srv6'])
+    @t.apply('10.255.0.13', ops('10.255.0.13', [type2(['10.255.0.13', 100], H1)]))
+    refute(@t.rows.find { |x| x['mac'] == H1 }.key?('srv6'), 'no TLV, no srv6')
+  end
+
+  def test_a_sid_section_7_refuses_is_ineligible
+    @t.apply('10.255.0.12', srv6_ops('10.255.0.12', structure: [32, 16, 32, 0, 25, 48]))
+    r = @t.rows.first
+    assert_equal([false, 'srv6_sid_invalid'], r.values_at('best', 'reason'))
+    assert_empty(@t.winners)
+  end
+
+  def test_a_sid_that_does_not_resolve_is_ineligible_and_decided_again
+    reach = FakeReach.new
+    reach.down = ['fc00:0:2:e001::']
+    @t.reach = reach
+    @t.apply('10.255.0.12', srv6_ops('10.255.0.12'))
+    assert_equal([false, 'srv6_sid_unreachable'], @t.rows.first.values_at('best', 'reason'))
+    reach.down = []
+    calls = 0
+    @t.on_change { calls += 1 }
+    @t.revalidate([['10.255.0.12:100', 2, 0, H2, nil]])
+    assert_equal([true, 1], [@t.rows.first['best'], calls])
+  end
 end

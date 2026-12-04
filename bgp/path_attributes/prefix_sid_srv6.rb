@@ -211,12 +211,14 @@ module BGP
       end
 
       # The whole SID, with the bits section 4 moved into the label field
-      # put back from +label+, the 20-bit Label Value. The SID as sent
-      # when nothing is transposed.
-      def sid_with(label)
+      # put back from +label+: the 20-bit Label Value, or with width 24
+      # an EVPN route's whole 24-bit field (section 6: "This 24-bit field
+      # carries the whole or a portion of the Function part"). The SID as
+      # sent when nothing is transposed.
+      def sid_with(label, width: 20)
         st = structure
         return @sid unless st && st.transposed?
-        Srv6.compose(@sid, st.transposition_offset, st.transposition_length, label.to_i)
+        Srv6.compose(@sid, st.transposition_offset, st.transposition_length, label.to_i, width: width)
       end
 
       def to_s

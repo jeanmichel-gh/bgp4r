@@ -159,9 +159,9 @@ class TestBgpGenEvpnRoutes < Test::Unit::TestCase
     u.each_with_index do |m, i|
       pm = parse(m).path_attribute[:pmsi_tunnel].to_hash[:pmsi_tunnel]
       assert_equal(:ingress_replication, pm[:tunnel_type])
-      # Pmsi_tunnel hashes a 4-octet identifier as an address and any
-      # other width as hex, so an IPv6 one comes back as 32 hex digits.
-      assert_equal("2001:db8::#{i + 1}", IPAddr.new_ntoh([pm[:identifier]].pack('H*')).to_s)
+      # Pmsi_tunnel hashes an ingress replication endpoint of 4 or 16
+      # octets as an address (RFC 6514 section 5, RFC 6515 section 4.2).
+      assert_equal("2001:db8::#{i + 1}", pm[:identifier])
       assert_equal(50 + i, pm[:label])
       assert_equal(["2001:db8::#{i + 1}"], routes(m).collect { |x| x[:ip] })
     end

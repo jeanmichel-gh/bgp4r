@@ -34,7 +34,9 @@ class TestBgpDaemonEvpnExporter < Test::Unit::TestCase
 
   class FakePeer
     attr_reader :address, :sent
-    attr_accessor :up, :session_info, :remote_as
+    attr_accessor :up, :session_info, :remote_as, :srv6
+
+    def srv6? ; !!@srv6 ; end
 
     def initialize(address, remote_as, session_info)
       @address, @remote_as, @session_info = address, remote_as, session_info
@@ -59,7 +61,9 @@ class TestBgpDaemonEvpnExporter < Test::Unit::TestCase
     end
   end
 
-  Speaker = Struct.new(:peers, :my_as, :local_address, :router_id)
+  # srv6 and evpn_srv6_address: what an SRv6 export reads, the
+  # transposition setting and the PE's IPv6 address.
+  Speaker = Struct.new(:peers, :my_as, :local_address, :router_id, :srv6, :evpn_srv6_address)
 
   def session_info(evpn)
     caps = [BGP::OPT_PARM::CAP::Mbgp.new(25, evpn ? 70 : 1)]
@@ -167,5 +171,70 @@ class TestBgpDaemonEvpnExporter < Test::Unit::TestCase
       BGP::Rib::PeerAdapter.evpn_operations(BGP::Update.new(u.encode), peer).collect { |_, r| [r.vni == 100, r.encap] }
     end
     assert_equal([[[false, nil]], [[true, 'VXLAN']]], per_update.sort_by(&:to_s))
+  end
+
+  # EVPN over SRv6 (docs/design/evpn-srv6.md, "Exporting"): the PE's IPv6
+  # address as next hop, originator and PMSI identifier; the SRv6 L2
+  # Service TLV; the function in the 24-bit field; no Encapsulation
+  # community; and only to a neighbor with srv6: true.
+  ST = [32, 16, 16, 0].freeze
+  S1 = 'fc00:0:1::1'
+
+  def srv6_speaker(transposition: true)
+    @rr.srv6 = true
+    @speaker.srv6 = Struct.new(:transposition).new(transposition)
+    @speaker.evpn_srv6_address = S1
+  end
+
+  def srv6_export(type)
+    sid = { 'sid' => type == 3 ? 'fc00:0:1:e004::' : 'fc00:0:1:e003::', 'behavior' => type == 3 ? 'End.DT2M' : 'End.DT2U',
+            'structure' => ST }
+    Export.new(400, '10.255.0.12:400', type, (H1 if type == 2), nil, ['65000:400'], 'srv6', nil, sid)
+  end
+
+  def test_over_srv6_the_routes_carry_the_sid_and_the_ipv6_address
+    srv6_speaker
+    @x.refresh([srv6_export(3), srv6_export(2)])
+    t3, t2 = @rr.announced.sort_by(&:route_type).reverse
+    assert_equal([S1, S1, { 'type' => 'ingress_replication', 'id' => S1 }, nil, 0xe00400],
+                 [t3.originator, t3.route.next_hop.to_s, t3.pmsi_row, t3.encap, t3.vni])
+    assert_equal(['fc00:0:1:e004::', 24, true], [t3.srv6.sid, t3.srv6.behavior, t3.srv6.transposed])
+    assert_equal([S1, nil, 0xe00300, 'fc00:0:1:e003::', 23],
+                 [t2.route.next_hop.to_s, t2.encap, t2.vni, t2.srv6.sid, t2.srv6.behavior])
+    assert_equal(['65000:400'], t2.route_targets, 'the Route Targets and no Encapsulation community')
+    assert_equal([], @plain.sent)
+  end
+
+  # Section 3.2.1's per-neighbor control: a neighbor without srv6 gets
+  # none of them, VXLAN routes still.
+  def test_over_srv6_a_neighbor_without_srv6_gets_none
+    srv6_speaker
+    other = FakePeer.new('10.255.0.5', 65000, session_info(true))
+    @speaker.peers << other
+    @x.refresh([srv6_export(3), type3])
+    assert_equal([[3, 'VXLAN']], other.announced.collect { |r| [r.route_type, r.encap] })
+    assert_equal([1, 2], [@x.sent_count(other), @x.sent_count(@rr)])
+    @x.refresh([type3])
+    assert_equal([], other.operations.select { |op, _| op == :withdraw }, 'nor a withdrawal of one')
+    late = FakePeer.new('10.255.0.6', 65000, session_info(true))
+    @x.refresh([srv6_export(3), type3])
+    @x.session_up(late)
+    assert_equal([nil], late.announced.collect(&:srv6))
+  end
+
+  # transposition: false sends the whole SID and Implicit NULL, 0x000030.
+  def test_over_srv6_without_transposition
+    srv6_speaker(transposition: false)
+    @x.refresh([srv6_export(2)])
+    r = @rr.announced.first
+    assert_equal([0x30, 'fc00:0:1:e003::', false], [r.vni, r.srv6.sid, r.srv6.transposed])
+  end
+
+  def test_over_srv6_show_evpn_rows_give_the_sid
+    srv6_speaker
+    @x.refresh([srv6_export(3)])
+    r = @x.rows.first
+    assert_equal([S1, S1, nil, nil, { 'type' => 'ingress_replication', 'id' => S1 }, 'fc00:0:1:e004::'],
+                 [r['originator'], r['next_hop'], r['vni'], r['encap'], r['pmsi'], r['srv6']['sid']])
   end
 end

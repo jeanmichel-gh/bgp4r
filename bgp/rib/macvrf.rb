@@ -33,7 +33,7 @@ module BGP
     #       rd: 10.255.0.12:100      # the default is local_address:vni
     #       import: [65000:100]      # the default is as:vni
     #       export: [65000:100]      # the default is as:vni
-    #       encapsulation: mpls      # vxlan, the default, or mpls
+    #       encapsulation: mpls      # vxlan, the default, mpls or srv6
     #
     # **Over MPLS** (docs/design/evpn-mpls.md) the VNI stays the MAC-VRF's
     # key and vtep4rd's bridge domain's number, and is never on the wire.
@@ -41,6 +41,11 @@ module BGP
     # unicast, Label1 of its type 2 routes, and BUM, its type 3 route's
     # PMSI label (decision 4, RFC 7432 section 9.2.1's per MAC-VRF
     # allocation).
+    #
+    # **Over SRv6** (docs/design/evpn-srv6.md) the VNI is again the key
+    # and vtep4rd's bridge domain's number, never on the wire. Such a
+    # MAC-VRF has two SIDs of this PE's, End.DT2U and End.DT2M, which the
+    # srv6: block gives out (Daemon::Srv6#add_macvrfs, decision 4).
     #
     # RFC 8365 section 5.1.2, option 1, "A Single Broadcast Domain per
     # EVI": "a BGP Route Distinguisher (RD) and Route Target (RT) are
@@ -83,7 +88,8 @@ module BGP
         }
         encap = (c['encapsulation'] || 'vxlan').to_s
         unless Macvrf::ENCAPSULATIONS.include?(encap)
-          raise ArgumentError, "macvrf #{vni}: encapsulation is #{Macvrf::ENCAPSULATIONS.join(' or ')}, not #{encap.inspect}"
+          raise ArgumentError, "macvrf #{vni}: encapsulation is #{Macvrf::ENCAPSULATIONS[0..-2].join(', ')} or " \
+                               "#{Macvrf::ENCAPSULATIONS[-1]}, not #{encap.inspect}"
         end
         new(vni, rd, rts.call('import'), rts.call('export'), encap)
       end
@@ -124,6 +130,10 @@ module BGP
         encapsulation == 'mpls'
       end
 
+      def srv6?
+        encapsulation == 'srv6'
+      end
+
       # RFC 7432 section 7.10 and RFC 4364 section 4.3.1: a route is
       # imported when one of its Route Targets is an Import Target.
       def imports?(route_targets)
@@ -133,7 +143,7 @@ module BGP
 
     # The keys a MAC-VRF's entry may have; any other is refused, by name.
     Macvrf::KEYS = %w[vni rd import export encapsulation].freeze
-    Macvrf::ENCAPSULATIONS = %w[vxlan mpls].freeze
+    Macvrf::ENCAPSULATIONS = %w[vxlan mpls srv6].freeze
 
   end
 end
