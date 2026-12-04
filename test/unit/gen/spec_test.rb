@@ -122,7 +122,7 @@ class TestBgpGenSpec < Test::Unit::TestCase
                    'node_name' => ls, 'igp_metric' => ls, 'admin_group' => ls,
                    'max_bandwidth' => ls, 'srlg' => ls, 'prefix_metric' => ls,
                    'reporters' => un, 'reporter' => un, 'reporter_as' => un, 'reason' => un,
-                   'timestamp' => un, 'srv6' => %w[vpn] }, S::FAMILY_KEYS)
+                   'timestamp' => un, 'srv6' => %w[vpn evpn] }, S::FAMILY_KEYS)
     assert_equal([], S::FAMILY_KEYS.keys - S::KEYS)
   end
 

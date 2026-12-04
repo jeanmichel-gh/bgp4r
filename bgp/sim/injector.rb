@@ -108,7 +108,7 @@ module BGP
         'withdraw'      => %w[peer prefixes generate spec mp_unreach path_id],
         'attribute'     => %w[peer prefixes next_hop as_path as_path_literal med
                               local_pref communities extended_communities large_communities path_id origin],
-        'fault'         => %w[peer case prefixes next_hop afi safi],
+        'fault'         => %w[peer case prefixes next_hop afi safi mac],
         'replay'        => %w[peer hex],
         'notification'  => %w[peer code subcode data],
         'session.stop'  => %w[peer],
@@ -754,9 +754,12 @@ module BGP
       # own address, so an IPv6 session sends RFC 9252's IPv6 next hop.
       # An internal peer is sent a LOCAL_PREF, as an internal route
       # carries one (RFC 4271 section 5.1.5), and an external one our AS.
+      # An EVPN case (docs/design/evpn-srv6.md pull request 2) has no
+      # prefix: `mac` names a type 2 route's MAC instead.
       def srv6_fault(name, block)
-        extra = block.keys & %w[afi safi]
-        raise Refused, "fault: #{name} is an SRv6 case and takes no #{extra.join(' or ')}" unless extra.empty?
+        evpn = BGP::Fault.srv6_catalog.find { |c| c[:name] == name.to_sym }[:route][:family] == :evpn
+        extra = block.keys & (evpn ? %w[afi safi prefixes] : %w[afi safi mac])
+        raise Refused, "fault: #{name} is an SRv6 #{evpn ? 'EVPN ' : ''}case and takes no #{extra.join(' or ')}" unless extra.empty?
         prefixes = Array(block['prefixes'])
         raise Refused, "fault: #{name} takes one prefix, not #{prefixes.size}" if prefixes.size > 1
         result = send_to(targets(block), 'fault') { |peer|
@@ -764,7 +767,8 @@ module BGP
                                        :my_as      => (peer.ebgp? ? @speaker.my_as : nil),
                                        :local_pref => (peer.ebgp? ? nil : 100),
                                        :next_hop   => block.fetch('next_hop', peer.local_ip),
-                                       :prefix     => prefixes.first)
+                                       :prefix     => prefixes.first,
+                                       :mac        => block['mac'])
           send_one(peer, msg, 'fault', 1)
         }
         publish(FAULT, "injected fault #{name}", :case => name, :prefixes => prefixes)

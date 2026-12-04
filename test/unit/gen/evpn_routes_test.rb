@@ -455,6 +455,78 @@ class TestBgpGenEvpnRoutes < Test::Unit::TestCase
     assert_match('80' + '20010db8' + '00' * 11 + '09' + '80' + 'ff0e' + '00' * 13 + '01', nlri_hex(u).first)
   end
 
+  # ---- SRv6, docs/design/evpn-srv6.md pull request 2 -------------------
+
+  SRV6 = { 'locator' => 'fc00:0:1::/48' }.freeze
+
+  def srv6_rib(u)
+    require 'bgp/rib'
+    pa = parse(u).path_attribute
+    n = pa[:mp_reach].nlris.first
+    field = n.route.respond_to?(:label1) ? n.route.label1.encode.unpack1('H6').to_i(16) : pa[:pmsi_tunnel].label_bits
+    [field, BGP::Rib::Srv6Service.of(pa, [field], l2: true)]
+  end
+
+  # RFC 9252 section 6.2: each EVI's End.DT2U SID, function 0xe000 plus
+  # the EVI, transposed at the top of the 24-bit Label1, so 0xe00000 and
+  # 0xe00100, and out of the SID, which is sent as fc00:0:1::. Stated
+  # here and not taken from `expected`, which comes from the same code.
+  def test_route_type_2_over_srv6
+    g = gen(2, 'label' => nil, 'vrfs' => 2, 'route_target' => '65000:100', 'srv6' => SRV6,
+               'attributes' => { 'next_hop' => '2001:db8::1' })
+    u = g.updates.to_a
+    assert_equal(2, u.size, 'a SID per EVI, an attribute set per EVI')
+    assert_equal([[0xe00000, 'fc00:0:1:e000::'], [0xe00100, 'fc00:0:1:e001::']],
+                 u.collect { |x| f, s = srv6_rib(x) ; [f, s.sid] })
+    _, s = srv6_rib(u[0])
+    assert_equal([23, true, nil], [s.behavior, s.transposed, s.invalid], 'End.DT2U, RFC 8986 section 10.2.2')
+    # TLV 6, Length 34; SID Information, Length 30, the SID as sent, flags
+    # 0, End.DT2U, 0; the SID Structure 32/16/16/0, 16 at 48.
+    assert_match('0600220001001e00' + 'fc000000000100000000000000000000' + '00' + '0017' + '00' +
+                 '010006' + '201010001030', parse(u[0]).path_attribute[:prefix_sid].to_shex)
+    assert_nil(parse(u[0]).path_attribute[:pmsi_tunnel])
+    assert_equal([{ 'sid' => 'fc00:0:1:e000::', 'behavior' => 'End.DT2U', 'transposed' => true }],
+                 g.expected.first(3).collect { |r| r['srv6'] }.uniq)
+    assert_nil(g.expected.first['label'], 'srv6 sets the field: no label in the row')
+  end
+
+  # Section 6.3: End.DT2M, the field in the PMSI Tunnel's label, Ingress
+  # Replication to the originator, each route a message of its own.
+  def test_route_type_3_over_srv6
+    g = gen(3, 'start' => 'fc00:0:1::1', 'srv6' => SRV6)
+    u = g.updates.to_a
+    assert_equal(3, u.size)
+    f, s = srv6_rib(u[0])
+    assert_equal([0xe00000, 'fc00:0:1:e000::', 24], [f, s.sid, s.behavior])
+    t = parse(u[1]).path_attribute[:pmsi_tunnel]
+    assert_equal(['fc00:0:1::2', 0xe00000], [t.to_hash[:pmsi_tunnel][:identifier], t.label_bits])
+    assert_equal({ 'tunnel_type' => 'ingress_replication', 'label_bits' => 0xe00000, 'identifier' => 'fc00:0:1::2' },
+                 g.expected.to_a[1]['pmsi'])
+    assert_equal('End.DT2M', g.expected.to_a[1]['srv6']['behavior'])
+  end
+
+  # Not transposed: the field is Implicit NULL, 0x000030, and the SID
+  # whole (section 6, as bgp4rd sends it).
+  def test_srv6_not_transposed
+    [2, 3].each do |t|
+      g = gen(t, 'label' => nil, 'srv6' => SRV6.merge('transposition' => false, 'function' => 0x100))
+      f, s = srv6_rib(g.updates.first)
+      assert_equal([0x30, 'fc00:0:1:100::', false], [f, s.sid, s.transposed], "route type #{t}")
+    end
+  end
+
+  def test_srv6_takes_its_behavior_from_the_block
+    g = gen(2, 'label' => nil, 'srv6' => SRV6.merge('behavior' => 'End.DT46'))
+    assert_equal(BGP::Srv6.behavior('End.DT46'), srv6_rib(g.updates.first)[1].behavior)
+  end
+
+  def test_what_srv6_refuses_on_evpn
+    assert_raise_message(/give srv6 or label/) { gen(2, 'srv6' => SRV6) }
+    assert_raise_message(/give srv6 or vni/) { gen(2, 'label' => nil, 'vni' => 10, 'srv6' => SRV6) }
+    assert_raise_message(/give srv6 or pmsi_label/) { gen(3, 'pmsi_label' => 10, 'srv6' => SRV6) }
+    assert_raise_message("'srv6' is for route type 2, 3 and not for 5") { gen(5, 'srv6' => SRV6) }
+  end
+
   # Every one of the eleven goes out, reads back strictly and is
   # withdrawn by the same NLRI.
   def test_every_route_type_round_trips

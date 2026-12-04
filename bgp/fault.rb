@@ -351,8 +351,11 @@ module BGP
     # Prefix-SID attribute, the route's options]. `Fault.srv6_update`
     # puts the attribute on a route: a VPN-IPv4 one (SAFI 128) by
     # default, its label :label, 16 unless given, which is function 1
-    # transposed at the top of the field as FRR 10.7.1 writes it; or
-    # IPv6 unicast with :family => :ipv6_unicast.
+    # transposed at the top of the field as FRR 10.7.1 writes it; IPv6
+    # unicast with :family => :ipv6_unicast; or an EVPN route of
+    # :route_type 2 or 3 with :family => :evpn (docs/design/evpn-srv6.md
+    # pull request 2), its 24-bit field 0xe00000 in Label1 or the PMSI
+    # Tunnel's label, and a type 3 with the PMSI Tunnel to the next hop.
     #
     # Expected is what section 7 asks of the receiver, and **four of the
     # five are not RFC 7606 actions**: :treat_as_withdraw (a malformed
@@ -414,6 +417,27 @@ module BGP
                :reserved => 0xff)) }],
       [:srv6_deprecated_tlv4,     'the deprecated TLV 4 alone',                    :no_srv6, '9252 8.1',
         -> { Prefix_sid.new(Prefix_sid::Tlv.new(Prefix_sid::SRV6_VPN_DEPRECATED, Fault.srv6_info.value)) }],
+      # EVPN, docs/design/evpn-srv6.md pull request 2: a route type 2 or
+      # 3 (RFC 9252 sections 6.2 and 6.3), whose label field is 24 bits,
+      # so a Transposition Length of 24 is fine here and 25 is not.
+      [:srv6_evpn_transposition_too_long, 'type 2, Transposition Length 25, the label field is 24', :ineligible, '9252 7',
+        -> { Fault.srv6_l2_psid(Fault.srv6_info('fc00:0:9::', 'End.DT2U', [32, 16, 25, 0, 25, 48])) },
+        { :family => :evpn, :route_type => 2 }],
+      [:srv6_evpn_sid_info_short, 'type 2, the L2 Service TLV\'s SID Information Length 20', :treat_as_withdraw, '9252 7',
+        -> { Prefix_sid.new(Prefix_sid::Srv6_l2_service.new(
+               Prefix_sid::Tlv.new(1, Fault.srv6_evpn_info.value.byteslice(0, 20)))) },
+        { :family => :evpn, :route_type => 2 }],
+      # Section 6.2 puts the L2 Service TLV on a type 2 route; with the L3
+      # one alone the route has no L2 service, which nothing makes
+      # malformed.
+      [:srv6_evpn_l3_tlv,         'type 2 with an L3 Service TLV where the L2 one belongs', :no_srv6, '9252 6.2',
+        -> { Prefix_sid.new(Prefix_sid::Srv6_l3_service.new(Fault.srv6_evpn_info)) },
+        { :family => :evpn, :route_type => 2 }],
+      # Section 6.3: a type 3 route carries the L2 Service TLV beside the
+      # PMSI Tunnel. Without it the route is an MPLS or VXLAN one.
+      [:srv6_evpn_type3_no_tlv,   'type 3 with a PMSI Tunnel label and no Prefix-SID', :no_srv6, '9252 6.3',
+        -> { nil },
+        { :family => :evpn, :route_type => 3 }],
     ].freeze
 
     # BMP, RFC 7854: what a router could send a station that the station
@@ -489,12 +513,40 @@ module BGP
         Prefix_sid.new(srv6_l3(info))
       end
 
+      # The EVPN cases' SID Information: End.DT2U, function transposed 16
+      # at 48 into the 24-bit field, as bgp4rd sends it.
+      def srv6_evpn_info(sid = 'fc00:0:9::', behavior = 'End.DT2U')
+        srv6_info(sid, behavior)
+      end
+
+      def srv6_l2_psid(info = srv6_evpn_info)
+        Prefix_sid.new(Prefix_sid::Srv6_l2_service.new(info))
+      end
+
+      # The 24-bit field of the EVPN cases, function 0xe000 at its top,
+      # and what it is as Label1's fields.
+      SRV6_EVPN_FIELD = 0xe00000
+
+      def srv6_evpn_reach(route_type, nh, arg)
+        rd = arg[:rd] || [65000, 9]
+        nlri = if route_type == 3
+                 { :inclusive_multicast => { :rd => rd, :ethernet_tag_id => 0, :ip => nh } }
+               else
+                 f = SRV6_EVPN_FIELD
+                 { :mac_ip_advertisement => { :rd => rd, :ethernet_tag_id => 0, :mac => arg[:mac] || '00:00:5e:00:53:09',
+                                              :label1 => { :label => f >> 4, :exp => (f >> 1) & 7, :bottom => f & 1 } } }
+               end
+        Mp_reach.new(:afi => 25, :safi => 70, :nexthop => [nh], :nlris => [nlri])
+      end
+      private :srv6_evpn_reach
+
       # One SRV6 case as a whole UPDATE: the faulty Prefix-SID on a route
       # in the family the case says. A VPN-IPv4 route carries rd, a Route
       # Target rt and the case's label; next_hop is the session's own
       # address, so an IPv6 session sends RFC 9252 section 5.1's IPv6
       # next hop and an IPv4 one an IPv4 next hop, which is what a
       # standalone FRR bgpd can be sent (docs/design/srv6-services.md).
+      # An EVPN route carries rd, rt and, on type 2, mac, and no prefix.
       # my_as and local_pref as `update` takes them.
       #
       #   Fault.srv6_update(:srv6_tlv_empty, :next_hop => '2001:db8::1')
@@ -503,7 +555,9 @@ module BGP
         raise ArgumentError, "unknown SRv6 fault #{name.inspect}, see Fault::SRV6" unless entry
         opts = entry[5] || {}
         nh = arg.fetch(:next_hop) { raise ArgumentError, 'srv6_update needs :next_hop' }
-        mp = if opts[:family] == :ipv6_unicast
+        mp = if opts[:family] == :evpn
+               srv6_evpn_reach(opts[:route_type], nh, arg)
+             elsif opts[:family] == :ipv6_unicast
                Mp_reach.new(:afi => 2, :safi => 1, :nexthop => [nh],
                             :nlris => [arg[:prefix] || '2001:db8:9::/64'])
              else
@@ -512,8 +566,12 @@ module BGP
                                          :rd => arg[:rd] || [65000, 9],
                                          :label => opts.fetch(:label, 16) }])
              end
-        pa = Path_attribute.new(Origin.new(0), As_path.new(*Array(arg[:my_as])), mp, entry[4].call)
+        pa = Path_attribute.new(Origin.new(0), As_path.new(*Array(arg[:my_as])), mp, *[entry[4].call].compact)
         pa.append Local_pref.new(arg[:local_pref]) if arg[:local_pref]
+        if opts[:family] == :evpn && opts[:route_type] == 3
+          pa.append Pmsi_tunnel.new(:tunnel_type => :ingress_replication, :identifier => nh,
+                                    :label_bits => SRV6_EVPN_FIELD)
+        end
         unless opts[:family] == :ipv6_unicast
           pa.append Extended_communities.new(Route_target.new(*(arg[:rt] || [65000, 100])))
         end

@@ -140,6 +140,9 @@ class LabSrv6FaultFrrTest < Test::Unit::TestCase
     got = {}
     only = ENV['SRV6_ONLY'] ? ENV['SRV6_ONLY'].split(',').collect(&:to_sym) : nil
     BGP::Fault.srv6_names.each_with_index do |name, i|
+      # The EVPN cases need an EVPN session and are measured through a
+      # GoBGP in evpn_srv6_gobgp_test.rb; FRR 10.7.1 has no EVPN SRv6.
+      next if BGP::Fault.srv6_catalog[i][:route][:family] == :evpn
       next got[name] = :not_run if NOT_RUN.include?(name)
       next if only && !only.include?(name)
       mark = @router.log.size

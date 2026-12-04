@@ -280,7 +280,7 @@ class TestBgpGenVpn < Test::Unit::TestCase
     assert_raise_message(/srv6: unknown key 'sid'/) { srv6_gen(SRV6.merge('sid' => 'x')) }
     assert_raise_message(/srv6.behavior: no SRv6 Endpoint Behavior is named "End.DT9"/) { srv6_gen(SRV6.merge('behavior' => 'End.DT9')) }
     assert_raise_message(/srv6.structure.block/) { srv6_gen(SRV6.merge('structure' => { 'block' => 256 })) }
-    assert_raise_message("'srv6' is for vpn and not for 'unicast'") do
+    assert_raise_message("'srv6' is for vpn, evpn and not for 'unicast'") do
       BGP::Gen.new('family' => 'unicast', 'start' => '10.0.0.0/24', 'count' => 1, 'srv6' => SRV6)
     end
   end
