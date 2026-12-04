@@ -114,8 +114,12 @@ module BGP
           @sent.values.collect do |s|
             e = s.export
             here = srv6?(e) ? srv6_address.to_s : nh
+            # Type 3's originator is the Originating Router's IP Address
+            # in its NLRI (RFC 7432 section 7.3). Type 2 carries none, so
+            # a received row gives the router ID of the PE it came from,
+            # EvpnPath#originator, and so does this one.
             { 'rd' => e.rd, 'route_type' => e.route_type, 'eth_tag' => 0, 'mac' => e.mac, 'ip' => nil,
-              'originator' => here, 'esi' => (e.route_type == 2 ? '00:00:00:00:00:00:00:00:00:00' : nil),
+              'originator' => (e.route_type == 2 ? @speaker.router_id.to_s : here), 'esi' => (e.route_type == 2 ? '00:00:00:00:00:00:00:00:00:00' : nil),
               'vni' => (mpls?(e) || srv6?(e) ? nil : e.vni), 'label' => (e.label if mpls?(e)),
               'path_id' => nil, 'peer' => nil, 'next_hop' => here,
               'route_targets' => e.route_targets, 'encap' => (mpls?(e) || srv6?(e) ? nil : 'VXLAN'), 'seq' => e.seq,
