@@ -2,7 +2,8 @@ name: BFD detects silent loss and BGP recovers
 description: >-
   Check BFD and BGP on both routers, drop all packets on the link without
   taking it down, then watch bgp4rd detect the loss and reset its BGP session.
-  Clear the loss and verify both protocols recover.
+  This lab configures 900 ms detection time. Reported observations come from
+  RouteScope polls. Clear the loss and verify both protocols recover.
 timeout: 120
 steps:
   - name: Check BFD is Up on bgp

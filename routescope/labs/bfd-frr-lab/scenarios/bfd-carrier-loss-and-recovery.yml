@@ -1,0 +1,47 @@
+name: Carrier loss and recovery
+description: >-
+  Take bgp:eth1 down so the peer loses carrier. Observe BFD and BGP on
+  the same two routers, then bring the interface up and verify recovery.
+  Compare this recording with the silent-loss run, where carrier stays up.
+timeout: 120
+steps:
+  - name: Check BFD is Up on bgp
+    expect: { bfd_session: { node: bgp, peer: 10.0.12.2, state: up } }
+    within: 20
+  - name: Check BFD is Up on frr
+    expect: { bfd_session: { node: frr, peer: 10.0.12.1, state: up } }
+    within: 20
+  - name: Check bgp has an Established BGP session
+    expect: { bgp_session: { node: bgp, peer: 10.0.12.2, state: established } }
+    within: 20
+  - name: Check frr has an Established BGP session
+    expect: { bgp_session: { node: frr, peer: 10.0.12.1, state: established } }
+    within: 20
+  - name: Take bgp:eth1 down and observe carrier loss
+    interface: bgp:eth1
+    state: down
+  - name: Observe BFD go Down on bgp
+    expect: { bfd_session: { node: bgp, peer: 10.0.12.2, state: down } }
+    within: 4
+    measure: bfd_down_observed
+  - name: Observe bgp reset its BGP session
+    expect: { bgp_session: { node: bgp, peer: 10.0.12.2, state: idle } }
+    within: 3
+    measure: bgp_reset_observed
+  - name: Bring bgp:eth1 up again
+    interface: bgp:eth1
+    state: up
+  - name: Verify BFD is Up again on bgp
+    expect: { bfd_session: { node: bgp, peer: 10.0.12.2, state: up } }
+    within: 25
+    measure: bfd_recovery_observed
+  - name: Verify BFD is Up again on frr
+    expect: { bfd_session: { node: frr, peer: 10.0.12.1, state: up } }
+    within: 25
+  - name: Verify bgp reestablishes its BGP session
+    expect: { bgp_session: { node: bgp, peer: 10.0.12.2, state: established } }
+    within: 35
+    measure: bgp_recovery_observed
+  - name: Verify frr reestablishes its BGP session
+    expect: { bgp_session: { node: frr, peer: 10.0.12.1, state: established } }
+    within: 35
