@@ -18,7 +18,9 @@ It exercises:
 
 In RouteScope, open **Scenarios** and run **BFD detects silent loss and BGP recovers** on a healthy lab. The run checks both routers, drops all packets on the link while keeping carrier, clears the loss, and checks recovery. The report's timings are observations from RouteScope polling. Use the lab gate for the reset latency and BGP notification code.
 
-Then run **Carrier loss and recovery** and compare the two recordings. This time the interface goes down and the peer loses carrier. Both experiments verify BFD and BGP recover after the fault is removed.
+Then run **Carrier loss and recovery**. Open **Compare runs** to align the latest recordings at the fault and see daemon events and polling observations side by side. This time the interface goes down and the peer loses carrier. Both experiments verify BFD and BGP recover after the fault is removed.
+
+RouteScope checks both BFD and BGP sessions before enabling Run. Choose **Run guided** to pause before the fault and after recovery, or **Run** to continue through both checkpoints automatically.
 
 `gate.sh` is the check, and CI runs it (`.github/workflows/capture.yml`). The header of `bfd-frr-lab.clab.yml` has the commands.
 

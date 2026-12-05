@@ -6,18 +6,25 @@ description: >-
   RouteScope polls. Clear the loss and verify both protocols recover.
 timeout: 120
 steps:
+  - name: Inspect the healthy baseline
+    pause: Check the BFD badge and BGP peers on both routers. Resume to verify the baseline and apply the fault.
+    guided_only: true
   - name: Check BFD is Up on bgp
     expect: { bfd_session: { node: bgp, peer: 10.0.12.2, state: up } }
     within: 20
+    ready: true
   - name: Check BFD is Up on frr
     expect: { bfd_session: { node: frr, peer: 10.0.12.1, state: up } }
     within: 20
+    ready: true
   - name: Check bgp has an Established BGP session
     expect: { bgp_session: { node: bgp, peer: 10.0.12.2, state: established } }
     within: 20
+    ready: true
   - name: Check frr has an Established BGP session
     expect: { bgp_session: { node: frr, peer: 10.0.12.1, state: established } }
     within: 20
+    ready: true
   - name: Drop all packets between bgp and frr while keeping carrier
     netem: bgp:eth1
     loss: 100%
@@ -46,3 +53,7 @@ steps:
   - name: Verify frr reestablishes its BGP session
     expect: { bgp_session: { node: frr, peer: 10.0.12.1, state: established } }
     within: 35
+    measure: both_bgp_sessions_recovered
+  - name: Inspect the recovered lab
+    pause: Confirm both BFD sessions are Up and both BGP sessions are Established. Resume to finish the recording.
+    guided_only: true
