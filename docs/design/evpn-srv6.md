@@ -480,6 +480,11 @@ master names the behaviours only), so none is a lab (question 8).
      Information's Prefix-SID off (attribute discard), 3.23.0 passes it
      on as it came. Neither is section 7's treat-as-withdraw.
 3. **routescope:** the views above, `evpn-srv6-ruby` and its CI lane.
+   Built as routescope #489, with its gate in CI. Recording bgp4rd's
+   answers for it found two things `show.evpn` had wrong, fixed in
+   bgp4r #457: a received SRv6 row read the SID's function as a VNI
+   and a label, and our own type 2 named its next hop as originator
+   where a received one names the PE's router ID.
 
 ## Tests
 
