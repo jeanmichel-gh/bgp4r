@@ -2286,8 +2286,10 @@ repository:
   them, as its last step. The matrix marks each peer column run,
   deferred or skipped; our own receiver's column is required. What
   this finds in FRR is recorded, not chased.
-- **What ran is recorded**: images pinned by digest, native versions
-  printed.
+- **What ran is recorded**: each CI job prints the digest of each FRR
+  image it pulls and the version of native FRR. Images stay named by
+  tag; one is pinned by digest only if a printed digest shows its tag
+  moved.
 - **Receive policies** keep decoding, a finding's disposition and
   permission to change state apart. `:rfc` and `:lenient` change
   protocol state the same way; `:lenient` only logs and captures more.
