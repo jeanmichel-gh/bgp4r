@@ -42,6 +42,14 @@ jobs:
         if: failure()
         run: |
           for n in inj1 inj2 rtr r1 r2 r3 g1; do echo "--- $n"; docker logs --tail 60 clab-bgp4r-lab-$n 2>&1 || true; done
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # rr-lab, route reflection: bgp4rd reflecting to FRR, BIRD, GoBGP and
   # a second bgp4rd, with an FRR reflector of a second cluster. Its
@@ -71,6 +79,14 @@ jobs:
         if: failure()
         run: |
           for n in inj-c inj-n inj-e rr1 rr2 c1 c2 c3 dual; do echo "--- $n"; docker logs --tail 60 clab-rr-lab-$n 2>&1 || true; done
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # fwd-lab, forwarding: four bgp4rd routers in four ASes installing into
   # the kernel's main table. Its capture.sh pings across them, fails the
@@ -123,6 +139,14 @@ jobs:
         run: |
           for n in bgp frr; do echo "--- $n"; docker logs --tail 80 clab-bfd-frr-lab-$n 2>&1 || true; done
           docker exec clab-bfd-frr-lab-bgp cat /var/log/bfdd4r.log 2>&1 | tail -40 || true
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # gr-lab, graceful restart and long-lived graceful restart with bgp4rd
   # r1 as the helper, against FRR 10.7.1 and bgp4r-sim, r3 reading r1.
@@ -150,6 +174,14 @@ jobs:
         if: failure()
         run: |
           for n in r1 r2 r3 s1; do echo "--- $n"; docker logs --tail 80 clab-gr-lab-$n 2>&1 || true; done
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # rpki-lab, route origin validation on bgp4rd r1 and FRR 10.7.1 r2,
   # both from the VRPs of c1, a bgp4r-rtr. Its gate.sh checks that both
@@ -176,6 +208,14 @@ jobs:
         if: failure()
         run: |
           for n in r1 r2 s1 c1; do echo "--- $n"; docker logs --tail 80 clab-rpki-lab-$n 2>&1 || true; done
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # bmp-lab, BMP from bgp4rd r1 and FRR 10.7.1 r2 to m1, a bgp4r-bmp
   # station, both reporting their peer s1. Its gate.sh checks that the
@@ -202,6 +242,14 @@ jobs:
         if: failure()
         run: |
           for n in r1 r2 s1 m1; do echo "--- $n"; docker logs --tail 80 clab-bmp-lab-$n 2>&1 || true; done
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # srv6-l3vpn-ruby, BGP services over SRv6 (RFC 9252) with isis4r and
   # bgp4rd as both PEs: VRFs both ways, the global table, an injector's
@@ -262,3 +310,11 @@ jobs:
         if: failure()
         run: |
           for n in pe1 pe1-bgp p pe2; do echo "--- $n"; docker logs --tail 80 clab-srv6-l3vpn-frr-$n 2>&1 || true; done
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
