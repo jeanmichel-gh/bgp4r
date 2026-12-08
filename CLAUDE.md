@@ -2260,6 +2260,43 @@ There is no coverage gem in the `Gemfile`. To measure, use Ruby's built-in `Cove
   * **`is_packed` is a mutation, which is not obvious from the name, so `'literal'.is_packed` dies under the flag.** It sets `@__is_packed__`, and a frozen literal cannot take an instance variable: the call raises `FrozenError`. #219 wrote `BGP::Nlri.factory('x'.is_packed, 1, 255)` in three tests, which passed locally and failed the `--enable-frozen-string-literal` run on all four Rubies. **`Array#pack` marks its result packed already**, so `['01'].pack('H*')` is the library's own route and needs no mutation; `(+'x').is_packed` also works where a literal is really wanted.
     * **The damage is worse than a red job, because the test asserted nothing.** It raised before reaching the gate it was about, so under the flag those three were testing the frozen-literal rule rather than the dispatch. **The tell is the assertion count**: the two runs printed 27283 and 27288 and the suite prints both, so a gap between them means a test is bailing out early under the flag rather than running differently. Compare the two counts when the flagged run fails, not just the failure list.
 
+## Interop in stages, and receive policies
+
+routescope's `docs/design/protocol-conventions.md`, amendments 1 and 2
+(approved 2026-12-08, routescope #519), hold in every protocol
+repository:
+
+- **Wire interop while a feature is built.** One small required test
+  in `test/interop`: each side originates the feature's information
+  where it supports it, and each reads the other's. LSDB entries for
+  OSPF and IS-IS; routes and attributes for BGP; the session and its
+  negotiated detection time for BFD; frames both ways against the
+  kernel's VTEP for VXLAN. The feature's spec says which case applies:
+  a peer implements it in a release (this test); no peer does (a
+  wire-format test against the RFC's encoding instead, peer interop
+  recorded as unverified); or nothing changes on the wire (no new wire
+  test).
+- **Correctness from our own tests**: the catalog, the test tiers, our
+  own router in namespaces. FRR is not the reference.
+- **The required gate.** Every interop test already in CI stays. A
+  feature that claims mixed-vendor forwarding or failover has one
+  required test of that claim.
+- **FRR's behaviour last.** FRR as the router under test, and the
+  fault matrix's peer columns, run only when the feature's spec selects
+  them, as its last step. The matrix marks each peer column run,
+  deferred or skipped; our own receiver's column is required. What
+  this finds in FRR is recorded, not chased.
+- **What ran is recorded**: images pinned by digest, native versions
+  printed.
+- **Receive policies** keep decoding, a finding's disposition and
+  permission to change state apart. `:rfc` and `:lenient` change
+  protocol state the same way; `:lenient` only logs and captures more.
+  `:strict` escalates a finding only where its rule allows a choice
+  (RFC 7606 section 3 fixes the action for some BGP attributes).
+
+bgp4r's `:lenient`, `:strict` and `:raw` are decoding modes, not
+receive policies (amendment 2), and stay as they are.
+
 ## Rules for agents
 
 * Work on a branch named `claude/<short-topic>`. Never push to master. The agent tooling may put its scratch worktrees in `.claude/worktrees/`, which `.gitignore` covers; they are whole checkouts, not bgp4r source, and must never be committed.
