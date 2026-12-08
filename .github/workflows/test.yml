@@ -363,3 +363,11 @@ jobs:
           [ -n "$msg" ] || msg=$(tail -40 test.log)
           msg=${msg//'%'/'%25'}; msg=${msg//$'\r'/'%0D'}; msg=${msg//$'\n'/'%0A'}
           echo "::error title=Test output::$msg"
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
