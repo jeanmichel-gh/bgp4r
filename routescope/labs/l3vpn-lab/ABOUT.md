@@ -24,7 +24,38 @@ IPv6 rides the same VRFs as VPN-IPv6 (RFC 4659), 2001:db8:1::/64 and 2001:db8:2:
 
 ce1a and ce2a are CEs running bgp4rd in AS 65101 by eBGP inside VRF A. Each PE replaces 65101 by 65000 in what it sends them (AS override), so each site reaches the other's loopback, 172.16.1.1 and 172.16.2.1.
 
-`scenarios/gate.yml` checks the pings, the labels and the failover, and the VPN routes on the way: in p1-bgp's VPN table, and in each PE's VRF A with the far PE's transport label, through the failover too. README.md has the addresses, the images, and the tcpdump and vtysh commands to read the labels on the wire.
+`scenarios/gate.yml` checks the pings, the labels and the failover, and the VPN routes on the way: in p1-bgp's VPN table, and in each PE's VRF A with the far PE's transport label, through the failover too. README.md has the addresses, the images, and the tcpdump and vtysh commands to read the labels on the wire. `scenarios/walkthrough.yml` is the teaching walkthrough below.
+
+## Walkthrough
+
+A teaching walkthrough of a Ruby PE against an FRR PE: VRFs, the VPN table and the labels. What it shows was read from the lab on ospflab, 2026-12-09. FRR's VPN labels come from its label manager and change from one start to the next (18 for A and 19 for B on that start), so the steps say "FRR's label". bgp4rd's, 24000 and 24001, are set in its configuration.
+
+### For a viewer
+
+The lab is running. You can look at every pane; you cannot change the lab.
+
+1. **The map.** The CEs at the edges, `pe1` and `pe2` next, `p1` and `p2` in the middle. Each PE to CE link has a band in its VRF's colour, named in the legend at the bottom left. Pick VRF A there: `ce1b` and `ce2b`, VRF B's CEs, dim.
+2. **Inspect `pe1`, IS-IS routes.** `pe2`'s loopback, 10.255.0.3/32, is at metric 30 through `p1` on eth1, out label 17003: `p1`'s SRGB, 17000, plus `pe2`'s SID index, 3. Inspect `p1`, MPLS labels: 17003 is `php` toward `pe2`, so `pe2` receives the packet without it.
+3. **BGP · Peers**, from the BGP group of the top bar. `pe1-bgp` (bgp4rd, in `pe1`'s namespace) and `pe2` (FRR) each peer with `p1-bgp` (bgp4rd, in `p1`'s namespace), the route reflector, from their loopbacks. They do not peer with each other. `pe1-bgp` to `ce1a` and `pe2` to `ce2a` are eBGP sessions inside VRF A.
+4. **Inspect `pe1-bgp`, VRFs.** A: table 100, RD 65000:1, Route Target 65000:100, on eth3. B: table 200, RD 65000:2, Route Target 65000:200, on eth4. `pe2`'s VRFs have the same RDs and Route Targets.
+5. **Inspect `p1-bgp`, VPN routes.** Six IPv4 routes. 192.168.1.0/24 is there twice, once per RD: the RD keeps the same address apart. `pe1`'s routes carry label 24000 (A) or 24001 (B); `pe2`'s carry FRR's labels. `ce1a`'s site, 172.16.1.0/24, carries its Site of Origin, 65000:11. On `pe1-bgp`, the routes from `pe2` show originator 10.255.0.3 and cluster list 10.255.0.2: they came through the reflector.
+6. **Inspect `pe1-bgp`, VRF routes.** 172.16.2.0/24, `ce2a`'s site, is source `vpn`, next hop 10.255.0.3, with FRR's VPN label and out label 17003, installed: the kernel pushes 17003, then the VPN label. Inspect `pe2`, VRF routes: 172.16.1.0/24 with VPN label 24000 over out label 17001. `pe1-bgp`'s MPLS labels: 24000 pops into VRF A, 24001 into VRF B.
+7. **Inspect `ce1a`, BGP routes.** 172.16.2.0/24 has AS_PATH 65000 65000. Both sites are AS 65101, so each PE puts its own AS in place of 65101 (AS override), or the CE would drop the route as a loop. On `ce2a` the same route from FRR carries the Route Target and the Site of Origin; the routes `pe1-bgp` sends `ce1a` carry no community.
+8. **BFD sessions**, in Inspect `p1` and `pe1`. `p1` to `pe2` on eth2, and `pe1` to `ce1a` in VRF A, both Up at 300 ms x 3, a 900 ms detection time.
+
+### For an operator
+
+Open the Scenarios pane, pick `walkthrough`, and run it. It stops at seven pauses. Each says which pane, node and row to look at, and gives commands to paste in a node's terminal, among them a tcpdump on `p1` that shows the two labels while `ce1a` pings. Press Resume to go on. Without the pauses it takes about 26 seconds.
+
+1. The core: `pe1`'s route to `pe2` on 17003, and `p1` popping it.
+2. The VPN sessions through `p1-bgp`, and the CE sessions in VRF A.
+3. The VPN table at the reflector: two RDs, two Route Targets, both PEs' labels.
+4. Each PE's VRF A with its two labels, and a ping from `ce1a`'s site to `ce2a`'s.
+5. The CEs with AS override, and VRF B on the same addresses: `ce1b` reaches `ce2b`.
+6. `p1`'s link to `pe2` goes down. `pe1`'s route to `pe2` moves to 19003 through `p2`, metric 50. The VRF routes follow, to 19003 on `pe1-bgp` and 19001 on `pe2`, with the same VPN labels. In the two runs measured, `pe1-bgp`'s moved 440 and 677 ms after the link went down, and `pe2`'s 1224 and 1218 ms.
+7. The link comes back, and so do 17003 and 17001.
+
+The scenario checks each step, so a run fails if a router does something else. It puts the link back at the end, and routescope puts it back if a run fails.
 
 ## BFD on the core link
 
