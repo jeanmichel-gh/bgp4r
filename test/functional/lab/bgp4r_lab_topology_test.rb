@@ -617,7 +617,8 @@ class LabBgp4rLabTopologyTest < Test::Unit::TestCase
 
   def test_every_scenario_loads_and_has_a_name_steps_and_a_timeout
     assert_equal %w[communities-cross.yml flap-and-drain.yml flip-the-winner.yml
-                    inject-and-cross.yml med-decides.yml withdraw-reaches-bird.yml], scenario_files
+                    inject-and-cross.yml med-decides.yml walkthrough.yml
+                    withdraw-reaches-bird.yml], scenario_files
     scenario_files.each do |f|
       s = load_yaml("scenarios/#{f}")
       assert_equal [], s.keys - %w[name description capture timeout steps],
@@ -635,19 +636,26 @@ class LabBgp4rLabTopologyTest < Test::Unit::TestCase
   # written in.
   def test_every_scenario_step_is_in_the_language_a_scenario_runner_reads
     checked = 0
+    pauses = 0
     scenario_files.each do |f|
       load_yaml("scenarios/#{f}")['steps'].each_with_index do |step, i|
         where = "#{f} step #{i}"
-        kinds = step.keys & %w[bgp expect mark]
+        kinds = step.keys & %w[bgp expect mark pause]
         assert_equal 1, kinds.size, "#{where}: one action per step, got #{step.keys.inspect}"
         kind = kinds.first
         extra = case kind
                 when 'bgp' then BGP_KEYS
                 when 'expect' then %w[within measure]
+                when 'pause' then RoutescopeVocabulary::PAUSE_KEYS
                 else []
                 end
         assert_equal [], step.keys - (COMMON + [kind] + extra),
                      "#{where}: #{kind} does not take those keys"
+        if kind == 'pause'
+          pauses += 1
+          assert_pause_step(step, where)
+          next
+        end
         next unless kind == 'bgp' || kind == 'expect'
         checked += 1
         if kind == 'bgp'
@@ -667,6 +675,27 @@ class LabBgp4rLabTopologyTest < Test::Unit::TestCase
       end
     end
     assert_operator checked, :>=, 40, 'the walk found almost no steps, so it checked nothing'
+    assert_operator pauses, :>=, 8, 'the walk found no pauses, so the pause checks checked nothing'
+  end
+
+  # A pause's text is what the person reads, and its shell hints name a
+  # node of this lab and one of its terminals. routescope refuses an
+  # unknown node or terminal only when the run reaches the pause, so it
+  # is caught here first.
+  def assert_pause_step(step, where)
+    assert_kind_of String, step['pause'], "#{where}: a pause says what to look at"
+    assert_operator step['pause'].strip.size, :>, 40, "#{where}: a pause says what to look at"
+    hints = step['shell'] or return
+    assert_kind_of Array, hints, "#{where}: shell is a list"
+    assert_operator hints.size, :<=, 4, "#{where}: up to four shell hints"
+    hints.each do |h|
+      assert_equal [], h.keys - RoutescopeVocabulary::PAUSE_SHELL_KEYS, "#{where}: a shell hint does not take those keys"
+      assert_include NODES.keys, h['node'].to_s, "#{where}: no node #{h['node']}"
+      assert_include RoutescopeVocabulary::PAUSE_TERMINALS, h.fetch('terminal', 'shell'), "#{where}: terminal"
+      runs = Array(h['run'])
+      assert_include 1..10, runs.size, "#{where}: one to ten commands"
+      runs.each { |r| assert_kind_of String, r, "#{where}: a command is one line of text" }
+    end
   end
 
   # Nothing runs these scenarios here: routescope does. A reader has to
@@ -706,11 +735,13 @@ class LabBgp4rLabTopologyTest < Test::Unit::TestCase
   # grows an action has to say so and a table row cannot name one that is
   # not there.
   def test_the_readme_names_every_scenario_and_the_actions_it_uses
-    rows = readme.scan(/^\| `(\S+\.yml)` \| (\d) \| (.+?) \|$/)
+    rows = readme.scan(/^\| `(\S+\.yml)` \| (\d|walkthrough) \| (.+?) \|$/)
     assert_equal scenario_files, rows.collect { |r| r[0] }.sort,
                  'the README scenario table and the folder disagree'
-    assert_equal %w[2 3 4 5 6 7], rows.collect { |r| r[1] }.sort,
-                 "the six rows must cover the README's points 2 to 7, one each"
+    assert_equal %w[2 3 4 5 6 7], rows.collect { |r| r[1] }.grep(/\A\d\z/).sort,
+                 "six rows must cover the README's points 2 to 7, one each"
+    assert_equal [%w[walkthrough.yml walkthrough]], rows.collect { |r| r[0, 2] }.reject { |r| r[1] =~ /\A\d\z/ },
+                 'and one row is the teaching walkthrough, with no point of its own'
     rows.each do |file, _point, actions|
       listed = actions.scan(/`([\w.]+)`/).flatten.sort
       used = load_yaml("scenarios/#{file}")['steps']

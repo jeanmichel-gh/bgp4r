@@ -1,0 +1,185 @@
+# A teaching walkthrough for routescope's Scenarios pane: rtr's best
+# path and the step of the decision that chose it. Each pause says which
+# pane, node and row to look at, and the commands to paste in a node's
+# terminal. ABOUT.md's Walkthrough section is the same tour in words, for
+# a viewer, who can look but not run it.
+#
+# It uses its own prefix, 10.6.0.0/24, which no other scenario here
+# injects, and it withdraws it first and last. So it runs on a lab where
+# the other scenarios have run, and it runs again on the same lab.
+#
+# Every pause's numbers were read from the lab while it was paused.
+#
+# RUN: passed through routescope on the VM, 2026-12-09, twice on one
+# lab, every pause resumed.
+name: Walkthrough, best path and its reason
+description: >-
+  A teaching walkthrough. inj1 and inj2 send rtr the same prefix,
+  10.6.0.0/24. rtr picks one path and says which step of the decision
+  picked it. A MED change flips the winner, a longer AS_PATH flips it
+  back, and two withdrawals take the prefix away again. Each pause says
+  what to look at; press Resume to go on.
+capture: [rtr]
+timeout: 600
+
+steps:
+  - expect: { bgp_session: { node: rtr, peer: 10.0.10.1, state: established } }
+    within: 60
+  - expect: { bgp_session: { node: rtr, peer: 10.0.11.1, state: established } }
+    within: 60
+  - expect: { bgp_session: { node: rtr, peer: 10.0.20.2, state: established } }
+    within: 60
+  - expect: { bgp_session: { node: rtr, peer: 10.0.21.2, state: established } }
+    within: 60
+  - expect: { bgp_session: { node: r1, peer: 10.1.12.2, state: established } }
+    within: 60
+  - expect: { bgp_session: { node: r1, peer: 10.1.13.2, state: established } }
+    within: 60
+  # A run stopped halfway leaves the prefix behind. Withdraw it first, so
+  # every run starts from the same place. An injector takes a withdraw of
+  # a prefix it never sent.
+  - bgp: withdraw
+    node: inj1
+    prefixes: [10.6.0.0/24]
+  - bgp: withdraw
+    node: inj2
+    prefixes: [10.6.0.0/24]
+  - expect: { bgp_prefix: { node: r3, prefix: 10.6.0.0/24, present: false } }
+    within: 25
+
+  - mark: 1. The lab at rest
+  - expect: { bgp_prefix: { node: r3, prefix: 10.255.0.0/24, as_path: '65000', next_hop: 10.0.20.1 } }
+  - expect: { bgp_best: { node: rtr, prefix: 10.255.0.0/24, reason: only_route } }
+  - pause: >-
+      Open BGP · Peers. Seven sessions, all Established: rtr (bgp4rd, AS
+      65000) to inj1, inj2, r1 and g1, and the iBGP mesh of r1, r2 (FRR) and
+      r3 (BIRD) in AS 65001. Open BGP · RIB. The injectors start silent, so
+      a lab just started has three prefixes; other scenarios add theirs.
+      10.255.0.0/24 is rtr's own, with AS_PATH 65000 on r1, r2, r3 and g1.
+      10.255.1.1/32 and 10.255.1.2/32 are r1's and r2's.
+    shell:
+      - { node: rtr, run: "bgp4r-cli -c 'show bgp summary'" }
+      - { node: r1, terminal: cli, run: show bgp ipv4 unicast }
+  - pause: >-
+      In BGP · RIB, click rtr's cell on 10.255.0.0/24. Best path opens for
+      rtr. It holds two paths. Its own wins, "the only usable path". The
+      other is r1 sending it back, AS_PATH 65001 65000, and it lost at
+      as_loop: "our own AS is in the AS_PATH". FRR sends a route back to
+      the AS it came from; rtr drops it on receipt.
+    shell:
+      - { node: rtr, run: ["bgp4r-cli -c 'show bgp 10.255.0.0/24'", "bgp4r-cli -c 'show.rib prefix=10.255.0.0/24'"] }
+
+  - mark: 2. inj1 sends 10.6.0.0/24 with MED 100
+  - bgp: announce
+    node: inj1
+    prefixes: [10.6.0.0/24]
+    med: 100
+  - expect: { bgp_prefix: { node: rtr, prefix: 10.6.0.0/24, as_path: '65010', next_hop: 10.0.10.1, med: 100 } }
+    within: 15
+  - expect: { bgp_prefix: { node: r1, prefix: 10.6.0.0/24, as_path: '65000 65010', next_hop: 10.0.20.1 } }
+    within: 20
+  - expect: { bgp_prefix: { node: r3, prefix: 10.6.0.0/24, as_path: '65000 65010', next_hop: 10.0.20.1 } }
+    within: 25
+  - expect: { bgp_prefix: { node: g1, prefix: 10.6.0.0/24, as_path: '65000 65010', next_hop: 10.0.21.1 } }
+    within: 20
+  - expect: { bgp_best: { node: rtr, prefix: 10.6.0.0/24, reason: only_route } }
+  - pause: >-
+      BGP · RIB, row 10.6.0.0/24 (press Refresh). On rtr: AS_PATH 65010,
+      next hop 10.0.10.1 (inj1), MED 100. On r1, r2 and r3: AS_PATH 65000
+      65010, next hop 10.0.20.1. rtr put its AS in front and its own
+      address as the next hop. On g1 the next hop is 10.0.21.1, rtr's
+      address on that link: a next hop is per session. No MED past rtr: it
+      does not leave AS 65000's neighbours.
+    shell:
+      - { node: rtr, run: "bgp4r-cli -c 'show bgp 10.6.0.0/24'" }
+      - { node: r1, terminal: cli, run: show bgp ipv4 unicast 10.6.0.0/24 }
+      - { node: r3, terminal: cli, run: show route all for 10.6.0.0/24 }
+      - { node: g1, run: gobgp global rib }
+
+  - mark: 3. inj2 sends it too, with MED 200
+  - bgp: announce
+    node: inj2
+    prefixes: [10.6.0.0/24]
+    med: 200
+  - expect: { bgp_best: { node: rtr, prefix: 10.6.0.0/24, reason: med } }
+    within: 15
+  - expect: { bgp_prefix: { node: rtr, prefix: 10.6.0.0/24, next_hop: 10.0.10.1, med: 100 } }
+  - pause: >-
+      Best path, rtr, 10.6.0.0/24. Two real paths now, both AS_PATH 65010,
+      since inj1 and inj2 are both in AS 65010. LOCAL_PREF, AS_PATH length
+      and ORIGIN are equal, so MED decides. inj1's wins, "decided at the
+      med step". inj2's lost at med: "higher MED from the same neighbouring
+      AS". r1's echo still loses at as_loop.
+    shell:
+      - { node: rtr, run: ["bgp4r-cli -c 'show bgp 10.6.0.0/24'", "bgp4r-cli -c 'show.rib prefix=10.6.0.0/24'"] }
+
+  - mark: 4. inj1's MED raised to 300
+  - bgp: attribute
+    node: inj1
+    prefixes: [10.6.0.0/24]
+    med: 300
+  - expect: { bgp_prefix: { node: rtr, prefix: 10.6.0.0/24, next_hop: 10.0.11.1, med: 200 } }
+    within: 15
+  - expect: { bgp_best: { node: rtr, prefix: 10.6.0.0/24, reason: med } }
+  - expect: { bgp_prefix: { node: r1, prefix: 10.6.0.0/24, as_path: '65000 65010', next_hop: 10.0.20.1 } }
+  - pause: >-
+      inj1 sent the route again with MED 300. Best path on rtr (Refresh):
+      inj2's path wins now, MED 200, still at the med step. inj1's lost at
+      med. In BGP · RIB, r1, r2, r3 and g1 show no change: same AS_PATH,
+      same next hop, and no MED. A change they cannot see is not sent.
+    shell:
+      - { node: rtr, run: "bgp4r-cli -c 'show.rib prefix=10.6.0.0/24'" }
+      - { node: r1, terminal: cli, run: show bgp ipv4 unicast 10.6.0.0/24 }
+
+  - mark: 5. inj2's AS_PATH made longer
+  - bgp: attribute
+    node: inj2
+    prefixes: [10.6.0.0/24]
+    as_path: [65020]
+  - expect: { bgp_prefix: { node: rtr, prefix: 10.6.0.0/24, next_hop: 10.0.10.1, med: 300 } }
+    within: 15
+  - expect: { bgp_best: { node: rtr, prefix: 10.6.0.0/24, reason: as_path_length } }
+  - pause: >-
+      inj2 sent it again with AS_PATH 65010 65020. Best path on rtr: inj1's
+      path wins back, decided at as_path_length, though its MED, 300, is
+      the higher. inj2's lost at as_path_length: "longer AS_PATH". AS_PATH
+      length comes before MED in the decision (RFC 4271 section 9.1.2.2).
+    shell:
+      - { node: rtr, run: "bgp4r-cli -c 'show.rib prefix=10.6.0.0/24'" }
+
+  - mark: 6. inj1 withdraws
+  - bgp: withdraw
+    node: inj1
+    prefixes: [10.6.0.0/24]
+  - expect: { bgp_prefix: { node: rtr, prefix: 10.6.0.0/24, as_path: '65010 65020', next_hop: 10.0.11.1 } }
+    within: 15
+  - expect: { bgp_best: { node: rtr, prefix: 10.6.0.0/24, reason: only_route } }
+  - expect: { bgp_prefix: { node: r3, prefix: 10.6.0.0/24, as_path: '65000 65010 65020' } }
+    within: 25
+  - pause: >-
+      inj1 withdrew. Best path on rtr: inj2's path is the only usable one.
+      This time the far end sees it: BGP · RIB shows AS_PATH 65000 65010
+      65020 on r1, r2, r3 and g1, where it was 65000 65010.
+    shell:
+      - { node: r3, terminal: cli, run: show route all for 10.6.0.0/24 }
+      - { node: g1, run: gobgp global rib }
+
+  - mark: 7. inj2 withdraws
+  - bgp: withdraw
+    node: inj2
+    prefixes: [10.6.0.0/24]
+  - expect: { bgp_prefix: { node: rtr, prefix: 10.6.0.0/24, present: false } }
+    within: 15
+  - expect: { bgp_prefix: { node: r1, prefix: 10.6.0.0/24, present: false } }
+    within: 20
+  - expect: { bgp_prefix: { node: r3, prefix: 10.6.0.0/24, present: false } }
+    within: 25
+  - expect: { bgp_prefix: { node: g1, prefix: 10.6.0.0/24, present: false } }
+    within: 20
+  - expect: { bgp_session: { node: rtr, peer: 10.0.10.1, state: established } }
+    name: the sessions stayed up; withdrawals, not a reset, took the prefix
+  - pause: >-
+      10.6.0.0/24 is gone from every router, BIRD on r3 included, and the
+      sessions stayed up. Open Events: each injector's "announced",
+      "re-announced" and "withdrew" lines, and rtr's prefix counts going up
+      and down. The Timeline shows this run's marks, 1 to 7.

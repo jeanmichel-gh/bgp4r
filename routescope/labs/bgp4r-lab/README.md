@@ -269,6 +269,12 @@ two that routescope's BGP panes work added, `bgp_drained` and the
 | `withdraw-reaches-bird.yml` | 5 | `announce`, `withdraw` |
 | `communities-cross.yml` | 6 | `announce` |
 | `flap-and-drain.yml` | 7 | `announce`, `session.flap` |
+| `walkthrough.yml` | walkthrough | `announce`, `attribute`, `withdraw` |
+
+`walkthrough.yml` is a seventh file and a point of none: the teaching
+walkthrough in `ABOUT.md`, with `pause:` steps that say what to look at
+in the page. It uses 10.6.0.0/24, withdraws it first and last, and so
+runs again on the same lab. Its checks fail a run as the others' do.
 
 Point 2b is in that first file and not a fifth scenario, which is why
 the table has four rows and the points column one digit: a scenario of

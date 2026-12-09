@@ -18,4 +18,39 @@ It exercises:
 - a standard, an extended and a large community crossing intact
 - a session flap counted, and every speaker done with its work afterwards
 
-The six scenarios in `scenarios/` drive these, and each opens by waiting for the sessions. Run them on a freshly started lab: each expects its prefixes absent at the start, so a second run fails there. README.md has the addressing, the images and the commands to read each router by hand.
+The seven scenarios in `scenarios/` drive these, and each opens by waiting for the sessions. Six check one point each. Run them on a freshly started lab: each expects its prefixes absent at the start, so a second run fails there. The seventh, `walkthrough.yml`, is the teaching walkthrough below; it cleans up after itself and runs again on the same lab. README.md has the addressing, the images and the commands to read each router by hand.
+
+## Walkthrough
+
+A teaching walkthrough of `rtr`'s best path and the reason it gives. What it shows was read from the lab on ospflab, 2026-12-09.
+
+### For a viewer
+
+The lab is already running, and nothing has been injected. You can look at every pane; you cannot change the lab.
+
+1. **The map.** Seven nodes. `inj1` and `inj2` (bgp4r-sim, AS 65010) on one side of `rtr` (bgp4rd, AS 65000). `r1`, `r2` and `r3` (FRR, FRR and BIRD, AS 65001) and `g1` (GoBGP, AS 65002) on the other.
+2. **BGP · Peers**, from the BGP group of the top bar. Seven sessions, all Established: four eBGP from `rtr`, and the iBGP mesh of `r1`, `r2` and `r3`. On the `rtr` to `r1` row, `rtr` received 3 prefixes and sent 1.
+3. **BGP · RIB.** Three prefixes, each held by `rtr`, `r1`, `r2`, `r3` and `g1`. 10.255.0.0/24 is `rtr`'s own. On `r1`, `r2` and `r3` its AS_PATH is 65000 and its next hop 10.0.20.1, `rtr`'s address on the `r1` link. On `g1` the next hop is 10.0.21.1, `rtr`'s address on that link: a next hop is set per session. 10.255.1.1/32 and 10.255.1.2/32 are `r1`'s and `r2`'s. `g1` has them with AS_PATH 65000 65001: `rtr` passes routes from one neighbour to the next.
+4. **Click `rtr`'s cell on 10.255.0.0/24.** Best path opens for `rtr`. It holds two paths. Its own wins: "best path, the only usable path". The other came back from `r1` with AS_PATH 65001 65000, and lost at `as_loop`: "our own AS is in the AS_PATH". bgp4rd gives the reason for every path, winner and losers.
+5. **Click `r1`'s cell on the same prefix.** FRR gives one reason, for the winner only: "First path received". BIRD, on `r3`, gives the paths and the winner, and no reason.
+6. **Back in BGP · Peers, on the `rtr` to `r1` row,** press Out on `rtr`'s end: one route, 10.255.0.0/24. Press Out on `r1`'s end: three routes, `rtr`'s own among them. bgp4rd does not send a route back to the peer it came from; FRR does, and `rtr` drops it on receipt, as step 4 showed.
+7. **Inspect `rtr`**, from its menu on the map. BGP routes has the same three prefixes. BGP FIB has two installed in the kernel's table 100, both through `r1` at 10.0.20.2. Its own prefix is skipped: "originated".
+8. **Events, and the Timeline.** `rtr`'s sessions going from Idle to Established at the start, and End-of-RIB from `r1`.
+
+Every other route in this lab comes from a scenario. An operator runs them; the next part is theirs.
+
+### For an operator
+
+Open the Scenarios pane, pick `walkthrough`, and run it. It stops at eight pauses. Each says which pane, node and row to look at, and gives commands to paste in a node's terminal. Press Resume to go on. Without the pauses it takes 7 to 15 seconds.
+
+It uses 10.6.0.0/24, which no other scenario uses:
+
+1. The lab at rest, as the viewer's steps 2 to 4 above.
+2. `inj1` sends 10.6.0.0/24 with MED 100. It reaches every router: AS_PATH 65010 on `rtr`, 65000 65010 past it, and no MED past `rtr`.
+3. `inj2` sends it with MED 200. Both paths have AS_PATH 65010, so MED decides: `inj1`'s wins "at the med step", and `inj2`'s loses with "higher MED from the same neighbouring AS".
+4. `inj1`'s MED goes to 300. `inj2`'s path wins, still at the med step. `r1`, `r2`, `r3` and `g1` see no change.
+5. `inj2`'s AS_PATH becomes 65010 65020. `inj1`'s path wins back at `as_path_length`, though its MED is the higher: AS_PATH length comes first.
+6. `inj1` withdraws. `inj2`'s path is the only one, and the far end now sees AS_PATH 65000 65010 65020.
+7. `inj2` withdraws. The prefix is gone everywhere, BIRD included, and the sessions stayed up.
+
+The scenario checks each step, so a run fails if a router does something else.
