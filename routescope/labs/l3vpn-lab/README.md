@@ -105,6 +105,7 @@ docker exec clab-l3vpn-lab-p1 tcpdump -nn -i eth1 mpls
 | Scenario | What it checks |
 |---|---|
 | `gate` | IS-IS and the VPN session up; each site's route in p1-bgp's VPN table, and installed in the far PE's VRF A on p1's label (17003 on pe1-bgp, 17001 on pe2); both VRFs reaching across in both directions; then p1 to pe2 down: pe1 on p2's label 19003, the VRF routes on 19003 and 19001, and the pings crossing again; then the link back |
+| `walkthrough` | The teaching walkthrough of `ABOUT.md`: the core, the VPN table, each PE's VRF routes and the same failover, with a `pause:` at each point saying what to look at and what to type |
 
 ## Running it
 

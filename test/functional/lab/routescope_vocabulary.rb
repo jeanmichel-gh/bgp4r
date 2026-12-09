@@ -74,7 +74,12 @@ module RoutescopeVocabulary
   # What a `pause:` step takes beside its text, `Scenario#step`'s `when
   # 'pause'` arm, read at routescope main 2026-11-06. A run with nobody
   # to press Resume skips it, so a pause costs a CI run nothing.
-  PAUSE_KEYS = %w[for].freeze
+  # `shell` and `guided_only` are read from `Scenario`'s step key table
+  # at routescope main 5dc982b on 2026-12-09. `shell` is up to four
+  # `{ node, terminal, run }` hints, `terminal` being `shell` or `cli`.
+  PAUSE_KEYS = %w[for shell guided_only].freeze
+  PAUSE_SHELL_KEYS = %w[node terminal run].freeze
+  PAUSE_TERMINALS = %w[shell cli].freeze
 
   # What an `interface:` step takes beside its NODE:IFACE value,
   # `Scenario#step`'s `when 'interface'` arm, read at routescope main

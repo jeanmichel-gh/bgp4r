@@ -1,0 +1,168 @@
+# A teaching walkthrough for routescope's Scenarios pane: an L3VPN with
+# bgp4rd as one PE and FRR as the other. Each pause says which pane,
+# node and row to look at, and the commands to paste in a node's
+# terminal. ABOUT.md's Walkthrough section is the same tour in words,
+# for a viewer, who can look but not run it.
+#
+# It changes one thing, p1's link to pe2, and brings it back. If a run
+# fails with the link down, routescope puts it back.
+#
+# FRR's VPN labels come from its label manager and change from one start
+# to the next, so no check names them, and the pauses say "FRR's label".
+# bgp4rd's, 24000 and 24001, are fixed by its configuration.
+#
+# Every pause's numbers were read from the lab while it was paused.
+#
+# RUN: passed through routescope on the VM, 2026-12-09, twice on one
+# lab, every pause resumed.
+name: Walkthrough, a Ruby PE and an FRR PE
+description: >-
+  A teaching walkthrough. The SR-MPLS core and its labels, the VPN
+  sessions through the reflector, the VRFs, the VPN table, each PE's VRF
+  routes with their two labels, the CEs, and the same addresses kept
+  apart in VRF B. Then p1's link to pe2 goes down and the labels move to
+  p2, and it comes back. Each pause says what to look at; press Resume to
+  go on.
+capture: [p1]
+timeout: 600
+
+steps:
+  - expect: { isis_adjacencies: { node: p1, level: 2, up: 2 } }
+    within: 60
+  - expect: { isis_route: { node: pe1, prefix: 10.255.0.3/32, label: 17003 } }
+    within: 60
+  - expect: { bgp_session: { node: p1-bgp, peer: 10.255.0.1, state: established } }
+    within: 60
+  - expect: { bgp_session: { node: p1-bgp, peer: 10.255.0.3, state: established } }
+    within: 60
+  - expect: { bgp_session: { node: pe1-bgp, peer: 192.168.1.2, state: established } }
+    within: 60
+  - expect: { bgp_prefix: { node: ce1a, prefix: 172.16.2.0/24, next_hop: 192.168.1.1, as_path: '65000 65000' } }
+    within: 60
+  - expect: { bgp_prefix: { node: ce2a, prefix: 172.16.1.0/24, next_hop: 192.168.2.1, as_path: '65000 65000' } }
+    within: 30
+
+  - mark: 1. The core, IS-IS with SR-MPLS
+  - expect: { isis_route: { node: pe1, prefix: 10.255.0.3/32, label: 17003 } }
+  - pause: >-
+      Inspect pe1, IS-IS routes. pe2's loopback, 10.255.0.3/32, is at
+      metric 30 through p1 on eth1, with out label 17003: p1's SRGB, 17000,
+      plus pe2's SID index, 3. Through p2 it would cost 50. Inspect p1, MPLS
+      labels: 17003 is php toward pe2, so p1 pops it and pe2 gets the packet
+      without it. On the map, p1 and p2 are the middle column.
+    shell:
+      - { node: pe1, run: [isis-cli show routes, ip -f mpls route] }
+      - { node: p1, run: ip -f mpls route }
+
+  - mark: 2. The VPN sessions
+  - pause: >-
+      Open BGP · Peers. pe1-bgp (bgp4rd, in pe1's namespace) and pe2 (FRR)
+      do not peer with each other. Each peers with p1-bgp, a bgp4rd in p1's
+      namespace that reflects VPN routes, from its loopback: 10.255.0.1 and
+      10.255.0.3 to 10.255.0.2. The CE sessions, pe1-bgp to ce1a and pe2 to
+      ce2a, are eBGP inside VRF A. ce1b and ce2b run no BGP.
+    shell:
+      - { node: pe2, terminal: cli, run: show bgp ipv4 vpn summary }
+
+  - mark: 3. The VPN table at the reflector
+  - expect: { vpn_route: { node: p1-bgp, rd: '65000:1', prefix: 172.16.1.0/24, next_hop: 10.255.0.1, label: 24000, route_target: '65000:100' } }
+    within: 30
+  - expect: { vpn_route: { node: p1-bgp, rd: '65000:2', prefix: 192.168.1.0/24, next_hop: 10.255.0.1, label: 24001, route_target: '65000:200' } }
+  - expect: { vpn_route: { node: p1-bgp, rd: '65000:1', prefix: 172.16.2.0/24, next_hop: 10.255.0.3, route_target: '65000:100' } }
+  - expect: { vpn_route: { node: pe1-bgp, rd: '65000:1', prefix: 172.16.2.0/24, originator_id: 10.255.0.3, best: true } }
+  - pause: >-
+      Inspect p1-bgp, VPN routes. Six IPv4 routes. 192.168.1.0/24 is there
+      twice, under RD 65000:1 with Route Target 65000:100 (VRF A) and under
+      65000:2 with 65000:200 (VRF B): the RD keeps the same address apart.
+      pe1's labels are 24000 for A and 24001 for B; pe2's are FRR's own. The
+      sites carry their Site of Origin, 65000:11 and 65000:22. On pe1-bgp,
+      pe2's routes show originator 10.255.0.3 and cluster list 10.255.0.2:
+      they were reflected.
+    shell:
+      - { node: p1-bgp, run: "bgp4r-cli -c 'show bgp vpnv4'" }
+      - { node: pe2, terminal: cli, run: show bgp ipv4 vpn }
+
+  - mark: 4. Each PE's VRF A, with two labels
+  - expect: { vrf_route: { node: pe1-bgp, vrf: A, prefix: 172.16.1.0/24, source: ce, next_hop: 192.168.1.2, state: installed } }
+  - expect: { vrf_route: { node: pe1-bgp, vrf: A, prefix: 172.16.2.0/24, source: vpn, next_hop: 10.255.0.3, out_label: 17003, state: installed } }
+    within: 30
+  - expect: { vrf_route: { node: pe2, vrf: A, prefix: 172.16.1.0/24, source: vpn, next_hop: 10.255.0.1, vpn_label: 24000, out_label: 17001, state: installed } }
+    within: 30
+  - expect: { ping: { node: ce1a, from: 172.16.1.1, to: 172.16.2.1 } }
+    within: 30
+  - pause: >-
+      Inspect pe1-bgp, VRF routes. 172.16.2.0/24, ce2a's site, is source
+      vpn, next hop pe2's loopback 10.255.0.3, with FRR's VPN label and out
+      label 17003: the kernel pushes two labels, 17003 then the VPN label.
+      Inspect pe2, VRF routes: 172.16.1.0/24 with VPN label 24000 and out
+      label 17001. pe1-bgp's MPLS labels: 24000 pops into VRF A, 24001 into
+      B. Start the tcpdump on p1, then the ping on ce1a, to see both labels.
+    shell:
+      - { node: pe1, run: [ip route show vrf A, ip -f mpls route] }
+      - { node: p1, run: tcpdump -nn -l -i eth1 -c 4 mpls }
+      - { node: ce1a, run: ping -c 2 -I 172.16.1.1 172.16.2.1 }
+      - { node: pe2, terminal: cli, run: [show ip route vrf A, show mpls table] }
+
+  - mark: 5. The CEs, and VRF B on the same addresses
+  - expect: { vrf_route: { node: pe1-bgp, vrf: B, prefix: 192.168.2.0/24, source: vpn, next_hop: 10.255.0.3, out_label: 17003, state: installed } }
+  - expect: { ping: { node: ce1a, to: 192.168.2.2 } }
+    within: 30
+  - expect: { ping: { node: ce1b, to: 192.168.2.2 } }
+    within: 10
+  - pause: >-
+      Inspect ce1a, BGP routes. 172.16.2.0/24 has AS_PATH 65000 65000. Both
+      sites are AS 65101, so each PE puts 65000 in its place (AS override),
+      or the CE would drop it as a loop. On ce2a, the route from FRR carries
+      the Route Target and Site of Origin; the one bgp4rd sends ce1a carries
+      no community. ce1b and ce2b have the same addresses as ce1a and ce2a,
+      in VRF B; ce1b's pings reach ce2b. On the map, pick a VRF in the
+      legend: the other VRF's CEs dim.
+    shell:
+      - { node: ce1a, run: ["bgp4r-cli -c 'show bgp'", ping -c 2 192.168.2.2] }
+      - { node: ce1b, run: ping -c 2 192.168.2.2 }
+      - { node: pe1-bgp, run: "bgp4r-cli -c 'show vrf'" }
+
+  - mark: 6. p1 to pe2 link down
+  - interface: p1:eth2
+    state: down
+  - expect: { isis_route: { node: pe1, prefix: 10.255.0.3/32, label: 19003 } }
+    within: 30
+    measure: igp
+  - expect: { vrf_route: { node: pe1-bgp, vrf: A, prefix: 172.16.2.0/24, out_label: 19003, state: installed } }
+    within: 30
+    measure: pe1_vrf
+  - expect: { vrf_route: { node: pe2, vrf: A, prefix: 172.16.1.0/24, out_label: 19001, state: installed } }
+    within: 30
+    measure: pe2_vrf
+  - expect: { ping: { node: ce1a, from: 172.16.1.1, to: 172.16.2.1 } }
+    within: 20
+  - pause: >-
+      p1's link to pe2 is down. Inspect pe1, IS-IS routes: 10.255.0.3/32 is
+      now metric 50 through p2 on eth2, out label 19003, p2's SRGB 19000
+      plus 3. pe1-bgp's VRF A route to 172.16.2.0/24 moved to 19003, and
+      pe2's to 172.16.1.0/24 to 19001. The VPN labels did not change. ce1a
+      still reaches ce2a. The map draws the link down.
+    shell:
+      - { node: pe1, run: [isis-cli show routes, ip route show vrf A] }
+      - { node: pe2, terminal: cli, run: show ip route vrf A }
+
+  - mark: 7. p1 to pe2 link up
+  - interface: p1:eth2
+    state: up
+  - expect: { isis_route: { node: pe1, prefix: 10.255.0.3/32, label: 17003 } }
+    within: 30
+  - expect: { vrf_route: { node: pe1-bgp, vrf: A, prefix: 172.16.2.0/24, out_label: 17003, state: installed } }
+    within: 30
+  - expect: { vrf_route: { node: pe2, vrf: A, prefix: 172.16.1.0/24, out_label: 17001, state: installed } }
+    within: 30
+  - expect: { ping: { node: ce1a, from: 172.16.1.1, to: 172.16.2.1 } }
+    within: 20
+  - expect: { ping: { node: ce1b, to: 192.168.2.2 } }
+    within: 10
+  - pause: >-
+      The link is back. pe1 reaches pe2 through p1 again on 17003, and the
+      VRF routes are back on 17003 and 17001. Both VRFs reach across again.
+      The run's report has how long each move took, under igp, pe1_vrf and
+      pe2_vrf.
+    shell:
+      - { node: pe1, run: ip route show vrf A }
