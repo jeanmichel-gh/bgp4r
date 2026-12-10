@@ -144,6 +144,28 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
     assert_equal([[], '10.0.11.2', 'ea', nil], [hop.labels, hop.gateway, hop.dev, hop.error], 'the member php names')
   end
 
+  # Review of #465, finding 1, reproduced on ospflab: route get answers
+  # the live member, and fibmatch also lists a labelled one the kernel
+  # flags dead and linkdown. A dead member forwards nothing, so it is no
+  # transport, and no adjacency either.
+  DEAD_FIB = '[{"dst":"10.255.0.4","metric":20,"flags":[],"nexthops":[{"encap":{"encap_type":"mpls","dst":"25001"},' \
+             '"gateway":"10.0.11.2","dev":"ea","weight":1,"flags":["dead","linkdown"]},' \
+             '{"gateway":"10.0.12.2","dev":"eb","weight":1,"flags":[]}]}]'
+
+  def test_a_dead_member_is_not_taken
+    t = transport({ 'ip -j route get 10.255.0.4' => [MIXED_GET, 0], fib('10.255.0.4') => [DEAD_FIB, 0] })
+    assert_equal("#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.4: no transport label, and its IGP next hop " \
+                 '10.0.12.2 dev eb is not the BGP next hop nor a php adjacency (RFC 4364 section 5)',
+                 t.resolve('10.255.0.4').error)
+    php = { '10.255.0.4' => [{ 'via' => '10.0.11.2', 'dev' => 'ea' }] }
+    t = transport({ 'ip -j route get 10.255.0.4' => [MIXED_GET, 0], fib('10.255.0.4') => [DEAD_FIB, 0] }, php: php)
+    assert_match(/\A#{BGP::Rib::VpnTransport::UNRESOLVED} /, t.resolve('10.255.0.4').error, 'a dead php adjacency')
+    # linkdown alone, as the kernel flags a member whose carrier went
+    # while net.ipv4.conf.*.ignore_routes_with_linkdown is 0.
+    t = transport({ 'ip -j route get 10.255.0.4' => [MIXED_GET, 0], fib('10.255.0.4') => [DEAD_FIB.sub('"dead",', ''), 0] })
+    assert_match(/\A#{BGP::Rib::VpnTransport::UNRESOLVED} /, t.resolve('10.255.0.4').error, 'linkdown alone')
+  end
+
   # A route get with a label asks nothing more.
   def test_a_labelled_answer_needs_no_fibmatch
     transport({ 'ip -j route get 10.255.0.3' => [ISISD_SR, 0] }).resolve('10.255.0.3')

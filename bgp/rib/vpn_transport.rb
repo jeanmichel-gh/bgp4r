@@ -119,6 +119,9 @@ module BGP
       # forwarding: no transport label and not the egress PE next door.
       UNRESOLVED = 'unresolved:'
 
+      # The next hop flags of a member that forwards nothing.
+      DOWN = %w[dead linkdown].freeze
+
       attr_reader :default, :tunnels, :php
 
       # default: 'mpls' or 'gre', for a next hop with no tunnel named.
@@ -271,7 +274,8 @@ module BGP
         route = JSON.parse(r.output).first or return Hop.new('mpls', nil, nil, nil, "no route to #{nh}")
         picked = member(nh, route)
         return picked if usable?(nh, picked)
-        members = all_members(nh) || [picked]
+        members = all_members(nh)
+        members = [picked] if members.nil? || members.empty?
         found = members.find { |m| m.labels.any? } || members.find { |m| usable?(nh, m) }
         return found if found
         hops = members.collect { |m| "#{m.gateway} dev #{m.dev}" }.uniq
@@ -300,13 +304,16 @@ module BGP
         @php.fetch(nh, []).any? { |a| a['via'] == hop.gateway && a['dev'] == hop.dev }
       end
 
-      # Every member of the route the kernel matches for nh, or nil when
-      # it cannot say.
+      # Every live member of the route the kernel matches for nh, or nil
+      # when it cannot say. A member the kernel flags dead or linkdown
+      # forwards nothing, so it is neither a transport nor an adjacency:
+      # with its link down, fibmatch still lists it, flagged
+      # `["dead","linkdown"]` (the review of #465, reproduced on ospflab).
       def all_members(nh)
         r = execute([@bin, '-j', 'route', 'get', 'fibmatch', nh])
         return nil unless r.ok?
         route = JSON.parse(r.output).first or return nil
-        Array(route['nexthops'] || [route]).collect { |m| member(nh, m) }
+        Array(route['nexthops'] || [route]).reject { |m| (Array(m['flags']) & DOWN).any? }.collect { |m| member(nh, m) }
       rescue JSON::ParserError
         nil
       end

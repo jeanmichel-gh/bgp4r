@@ -142,6 +142,7 @@ module BGP
         @exports = {}                               # vrf name => [Export]
         @syncs = 0
         @hops = {}                                  # [next hop, ipv6] => Hop, the last sync's
+        @undeleted = {}                             # vrf name => [prefix] the kernel would not delete
       end
 
       # Removes what an earlier bgp4rd left in each VRF, then fills them.
@@ -168,7 +169,10 @@ module BGP
         # The SIDs first, outside this lock: an export names one only
         # once the kernel holds it.
         @srv6&.sync!
-        winners = @vpn_table.winners
+        # Every path, not only each [RD, prefix]'s winner: the winner's
+        # transport may be gone where a backup's is not.
+        paths = @vpn_table.candidates
+        llgr = @vpn_table.llgr
         @lock.synchronize do
           @syncs += 1
           hops = {}
@@ -176,9 +180,10 @@ module BGP
           forget_missing_labels unless @labels.empty?
           @vrfs.each do |v|
             @devices[v.name] = device_error(v)
-            want, rows = wanted(v, winners, hop)
+            want, rows = wanted(v, paths, hop, llgr)
             if @devices[v.name]
               @installed.delete(v.name)
+              @undeleted.delete(v.name)
               # The device first: it is why nothing in this VRF installs,
               # whatever each next hop's transport.
               rows.each { |r| r['error'] = @devices[v.name] }
@@ -239,10 +244,12 @@ module BGP
       end
 
       # True when a route is not installed only because its gateway's MAC
-      # is not known yet (VpnTransport::NO_ARP): VrfSync tries again soon.
+      # is not known yet (VpnTransport::NO_ARP), or when the kernel
+      # refused to delete one no longer wanted: VrfSync tries again soon.
       def waiting?
         @lock.synchronize do
-          @rows.values.flatten.any? { |r| r['error'].to_s.start_with?(VpnTransport::NO_ARP) }
+          @undeleted.values.any?(&:any?) ||
+            @rows.values.flatten.any? { |r| r['error'].to_s.start_with?(VpnTransport::NO_ARP) }
         end
       end
 
@@ -287,7 +294,7 @@ module BGP
       # resolves, and docs/design/srv6-services.md, Receiving 4, makes the
       # transport per route. Its next hop is not resolved: the SID is
       # what the packet goes to. A route without one is as before.
-      def wanted(v, winners, hop)
+      def wanted(v, paths, hop, llgr = nil)
         sid_hops = {}
         sid_hop = ->(s) { s.ok? ? (sid_hops[s.sid] ||= @transport.resolve_sid(s.sid)) : VpnTransport::Hop.new('srv6', nil, nil, nil, s.invalid) }
         by_route = {}.compare_by_identity
@@ -298,13 +305,13 @@ module BGP
           sid_hop.call(s).ok? ? nil : :srv6_sid_unreachable
         end
         decisions = [false, true].to_h do |v6|
-          [v6, Decision.new(local_as: @local_as, router_id: @router_id, ineligible: srv6_out,
+          [v6, Decision.new(local_as: @local_as, router_id: @router_id, ineligible: srv6_out, llgr: llgr,
                             resolver: ->(nh, r) { ((vr = by_route[r]) && vr.srv6) || hop.call(nh, v6).ok? ? 0 : nil })]
         end
         want = {}
         rows = []
         chosen_routes = {}
-        winners.select { |w| v.imports?(w.route_targets) }.group_by(&:prefix).each do |prefix, list|
+        paths.select { |w| v.imports?(w.route_targets) }.group_by(&:prefix).each do |prefix, list|
           v6 = prefix.include?(':')
           list.each { |w| by_route[w.route] = w }
           result = decisions[v6].best(list.collect(&:route))
@@ -426,10 +433,14 @@ module BGP
         have = @installed[v.name]
         kernel = kernel_routes(v)
         have.delete_if { |prefix, argv| !VrfFib.same?(argv, kernel[prefix]) }
-        (have.keys - want.keys).each do |prefix|
+        # A refused delete stays in have, so the next sync asks again, and
+        # waiting? makes VrfSync run one; the read above drops it once the
+        # kernel no longer holds it.
+        @undeleted[v.name] = (have.keys - want.keys).reject do |prefix|
           r = @fib.run(@fib.remove_argv(v.name, prefix))
           log(:warn, "vrf #{v.name}: #{r}") unless r.ok?
-          have.delete(prefix)
+          have.delete(prefix) if r.ok?
+          r.ok?
         end
         by_prefix = rows.to_h { |r| [r['prefix'], r] }
         want.each do |prefix, w|
