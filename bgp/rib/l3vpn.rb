@@ -141,6 +141,7 @@ module BGP
         @label_errors = {}                          # label => why not
         @exports = {}                               # vrf name => [Export]
         @syncs = 0
+        @hops = {}                                  # [next hop, ipv6] => Hop, the last sync's
       end
 
       # Removes what an earlier bgp4rd left in each VRF, then fills them.
@@ -178,15 +179,34 @@ module BGP
             want, rows = wanted(v, winners, hop)
             if @devices[v.name]
               @installed.delete(v.name)
-              rows.each { |r| r['error'] ||= @devices[v.name] }
+              # The device first: it is why nothing in this VRF installs,
+              # whatever each next hop's transport.
+              rows.each { |r| r['error'] = @devices[v.name] }
             else
               apply(v, want, rows)
             end
             @rows[v.name] = rows
             export(v)
           end
+          @hops = hops
         end
         self
+      end
+
+      # show.vpn's rows, each received route whose next hop the last sync
+      # resolved for a VRF with `resolved`, and `unresolved` saying why
+      # when it did not: no route to it, or no transport label through a
+      # router that is not the BGP next hop (VpnTransport::UNRESOLVED,
+      # RFC 4364 section 5). A route whose next hop no VRF needed, one
+      # over SRv6 (its SID resolves it, not its next hop) and one this PE
+      # sends are left as they are.
+      def annotate(rows)
+        hops = @lock.synchronize { @hops }
+        rows.collect do |r|
+          next r if r['peer'].nil? || r['srv6']
+          h = hops[[r['next_hop'].to_s, r['prefix'].to_s.include?(':')]] or next r
+          h.ok? ? r.merge('resolved' => true) : r.merge('resolved' => false, 'unresolved' => h.error)
+        end
       end
 
       # show.vrf's rows: every route each VRF imported, installed or not,

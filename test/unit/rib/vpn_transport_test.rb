@@ -34,6 +34,7 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
   ISISD_SR = '[{"dst":"10.255.0.3","encap":{"encap_type":"mpls","dst":"17003"},"gateway":"10.0.12.2","dev":"eth2","prefsrc":"10.0.12.1","flags":[],"uid":0,"cache":[]}]'
   ISISD_PHP = '[{"dst":"10.255.0.2","gateway":"10.0.12.2","dev":"eth2","prefsrc":"10.0.12.1","flags":[],"uid":0,"cache":[]}]'
   FRR_SR = '[{"dst":"10.255.0.4","encap":{"encap_type":"mpls","dst":"17004"},"gateway":"10.0.12.1","dev":"eth1","prefsrc":"10.0.12.2","flags":[],"uid":0,"cache":[]}]'
+  ISISD_PHP_FIB = '[{"dst":"10.255.0.2","gateway":"10.0.12.2","dev":"eth2","metric":20,"flags":[]}]'
   CONNECTED = '[{"dst":"10.0.12.2","dev":"eth2","prefsrc":"10.0.12.1","flags":[],"uid":0,"cache":[]}]'
   TWO_LABELS = '[{"dst":"10.255.0.9","encap":{"encap_type":"mpls","dst":"17009/16101"},"gateway":"10.0.12.2","dev":"eth2","flags":[]}]'
   UNREACHABLE = "RTNETLINK answers: Network is unreachable\n"
@@ -66,10 +67,87 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
     assert_equal([[17004], '10.0.12.1', 'eth1'], [hop.labels, hop.gateway, hop.dev])
   end
 
-  # PHP: the far PE is the next router, so no transport label.
-  def test_a_neighbors_loopback_has_no_label
-    hop = transport({ 'ip -j route get 10.255.0.2' => [ISISD_PHP, 0] }).resolve('10.255.0.2')
-    assert_equal([[], '10.0.12.2', 'eth2'], [hop.labels, hop.gateway, hop.dev])
+  # RFC 4364 section 5: the VPN label alone is right only "If the BGP
+  # Next Hop and the IGP Next Hop are the same, and if penultimate hop
+  # popping is used". A route to a loopback with no label, through a
+  # gateway that is not the BGP next hop, looks the same in the kernel
+  # whether the far PE is next door or a P router is, so it is
+  # unresolved unless the l3vpn: block names that adjacency (php).
+  def test_a_loopback_with_no_label_through_another_router_is_unresolved
+    t = transport({ 'ip -j route get 10.255.0.2' => [ISISD_PHP, 0], fib('10.255.0.2') => [ISISD_PHP_FIB, 0] })
+    hop = t.resolve('10.255.0.2')
+    assert(!hop.ok?)
+    assert_equal('mpls', hop.transport)
+    assert_equal([nil, nil, nil], [hop.labels, hop.gateway, hop.dev])
+    assert_equal("#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.2: no transport label, and its IGP next hop " \
+                 '10.0.12.2 dev eth2 is not the BGP next hop nor a php adjacency (RFC 4364 section 5)', hop.error)
+  end
+
+  # PHP: the far PE is the next router, named in the l3vpn: block.
+  def test_a_php_adjacency_sends_the_vpn_label_alone
+    hop = transport({ 'ip -j route get 10.255.0.2' => [ISISD_PHP, 0] },
+                    php: { '10.255.0.2' => [{ 'via' => '10.0.12.2', 'dev' => 'eth2' }] }).resolve('10.255.0.2')
+    assert(hop.ok?)
+    assert_equal(['mpls', [], '10.0.12.2', 'eth2'], hop.to_a[0, 4])
+    assert_equal([%w[ip -j route get 10.255.0.2]], @calls, 'the member route get chose was usable')
+  end
+
+  # The adjacency binds the exception: after an IGP reroute through a P
+  # router, the same loopback with no label is unresolved again, as is
+  # one on the right gateway out of another device.
+  def test_a_php_adjacency_does_not_cover_a_reroute
+    rerouted = '[{"dst":"10.255.0.2","gateway":"10.0.13.2","dev":"eth3","flags":[]}]'
+    php = { '10.255.0.2' => [{ 'via' => '10.0.12.2', 'dev' => 'eth2' }] }
+    hop = transport({ 'ip -j route get 10.255.0.2' => [rerouted, 0], fib('10.255.0.2') => [rerouted, 0] }, php: php).resolve('10.255.0.2')
+    assert_match(/\A#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.2: .* 10.0.13.2 dev eth3 is not/, hop.error)
+    other_dev = '[{"dst":"10.255.0.2","gateway":"10.0.12.2","dev":"eth9","flags":[]}]'
+    hop = transport({ 'ip -j route get 10.255.0.2' => [other_dev, 0], fib('10.255.0.2') => [other_dev, 0] }, php: php).resolve('10.255.0.2')
+    assert(!hop.ok?)
+    # A transport label through the P router is used as ever.
+    labelled = '[{"dst":"10.255.0.2","encap":{"encap_type":"mpls","dst":"25001"},"gateway":"10.0.13.2","dev":"eth3","flags":[]}]'
+    hop = transport({ 'ip -j route get 10.255.0.2' => [labelled, 0] }, php: php).resolve('10.255.0.2')
+    assert_equal([[25001], '10.0.13.2', 'eth3'], [hop.labels, hop.gateway, hop.dev])
+  end
+
+  # The IGP next hop is the BGP next hop itself.
+  def test_a_gateway_that_is_the_next_hop_sends_the_vpn_label_alone
+    itself = '[{"dst":"10.255.0.2","gateway":"10.255.0.2","dev":"eth2","flags":[]}]'
+    hop = transport({ 'ip -j route get 10.255.0.2' => [itself, 0] }).resolve('10.255.0.2')
+    assert_equal([[], '10.255.0.2', 'eth2', nil], [hop.labels, hop.gateway, hop.dev, hop.error])
+  end
+
+  # ECMP, measured on ospflab with `ip route add ... nexthop encap mpls
+  # 25001 via 10.0.11.2 dev ea nexthop via 10.0.12.2 dev eb`: route get
+  # answers one member, fibmatch the route and every member.
+  MIXED_GET = '[{"dst":"10.255.0.4","gateway":"10.0.12.2","dev":"eb","prefsrc":"10.0.12.1","flags":[],"uid":0,"cache":[]}]'
+  MIXED_FIB = '[{"dst":"10.255.0.4","metric":20,"flags":[],"nexthops":[{"encap":{"encap_type":"mpls","dst":"25001"},' \
+              '"gateway":"10.0.11.2","dev":"ea","weight":1,"flags":[]},{"gateway":"10.0.12.2","dev":"eb","weight":1,"flags":[]}]}]'
+  IGP_FIB = '[{"dst":"10.255.0.4","metric":21,"flags":[],"nexthops":[{"gateway":"10.0.11.2","dev":"ea","weight":1,"flags":[]},' \
+            '{"gateway":"10.0.12.2","dev":"eb","weight":1,"flags":[]}]}]'
+
+  def fib(nh) ; "ip -j route get fibmatch #{nh}" ; end
+
+  # Per member: the kernel's pick has no label and is no adjacency, so
+  # a member with a label is taken.
+  def test_an_ecmp_member_with_a_label_is_taken_over_one_without
+    hop = transport({ 'ip -j route get 10.255.0.4' => [MIXED_GET, 0], fib('10.255.0.4') => [MIXED_FIB, 0] }).resolve('10.255.0.4')
+    assert_equal(['mpls', [25001], '10.0.11.2', 'ea', nil], hop.to_a[0, 5])
+  end
+
+  def test_no_member_with_a_label_or_an_adjacency_is_unresolved
+    t = transport({ 'ip -j route get 10.255.0.4' => [MIXED_GET, 0], fib('10.255.0.4') => [IGP_FIB, 0] })
+    assert_equal("#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.4: no transport label, and its IGP next hops " \
+                 '10.0.11.2 dev ea, 10.0.12.2 dev eb are not the BGP next hop nor a php adjacency (RFC 4364 section 5)',
+                 t.resolve('10.255.0.4').error)
+    php = { '10.255.0.4' => [{ 'via' => '10.0.11.2', 'dev' => 'ea' }] }
+    hop = transport({ 'ip -j route get 10.255.0.4' => [MIXED_GET, 0], fib('10.255.0.4') => [IGP_FIB, 0] }, php: php).resolve('10.255.0.4')
+    assert_equal([[], '10.0.11.2', 'ea', nil], [hop.labels, hop.gateway, hop.dev, hop.error], 'the member php names')
+  end
+
+  # A route get with a label asks nothing more.
+  def test_a_labelled_answer_needs_no_fibmatch
+    transport({ 'ip -j route get 10.255.0.3' => [ISISD_SR, 0] }).resolve('10.255.0.3')
+    assert_equal([%w[ip -j route get 10.255.0.3]], @calls)
   end
 
   # A next hop on a connected subnet: no gateway, so it is its own via.
@@ -161,7 +239,29 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
     e = assert_raise(ArgumentError) { BGP::Rib::VpnTransport.from_config({ 'transport' => 'ldp' }) }
     assert_equal('l3vpn: transport is mpls or gre, not "ldp"', e.message)
     e = assert_raise(ArgumentError) { BGP::Rib::VpnTransport.from_config({ 'tunnels' => { '10.255.0.3' => 'gre-pe2' } }) }
-    assert_equal('l3vpn: tunnels: 10.255.0.3: name the device, { gre: DEVICE }', e.message)
+    assert_equal('l3vpn: tunnels: 10.255.0.3: name the device, { gre: DEVICE }, or the adjacency, { php: { via:, dev: } }', e.message)
+  end
+
+  def test_the_config_block_takes_php_adjacencies
+    t = BGP::Rib::VpnTransport.from_config({ 'tunnels' => {
+                                             '10.255.0.2' => { 'php' => { 'via' => '10.0.12.2', 'dev' => 'eth2' } },
+                                             '10.255.0.5' => { 'php' => [{ 'via' => '10.0.15.2', 'dev' => 'eth5' },
+                                                                         { 'via' => '10.0.16.2', 'dev' => 'eth6' }] }
+                                           } })
+    assert_equal({}, t.tunnels, 'no GRE tunnel')
+    assert_equal({ '10.255.0.2' => [{ 'via' => '10.0.12.2', 'dev' => 'eth2' }],
+                   '10.255.0.5' => [{ 'via' => '10.0.15.2', 'dev' => 'eth5' }, { 'via' => '10.0.16.2', 'dev' => 'eth6' }] }, t.php)
+    bad = {
+      { 'gre' => 'gre-pe2', 'php' => { 'via' => '10.0.12.2', 'dev' => 'eth2' } } =>
+        'l3vpn: tunnels: 10.255.0.2: gre or php, not both',
+      { 'php' => { 'via' => '10.0.12.2' } } => 'l3vpn: tunnels: 10.255.0.2: php: name the adjacency, { via: ADDRESS, dev: DEVICE }',
+      { 'php' => { 'via' => 'p1', 'dev' => 'eth2' } } => 'l3vpn: tunnels: 10.255.0.2: php: via "p1" is not an address',
+      { 'php' => true } => 'l3vpn: tunnels: 10.255.0.2: php: name the adjacency, { via: ADDRESS, dev: DEVICE }'
+    }
+    bad.each do |entry, message|
+      e = assert_raise(ArgumentError) { BGP::Rib::VpnTransport.from_config({ 'tunnels' => { '10.255.0.2' => entry } }) }
+      assert_equal(message, e.message)
+    end
   end
 
   # --- IPv6, pull request 5: decision 6 -----------------------------------

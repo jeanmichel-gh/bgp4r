@@ -634,15 +634,19 @@ module BGP
         return "No #{name} routes.\n" if rows.empty?
         out = +''
         out << format("%d #{name} route(s)\n", rows.size)
-        out << "Status codes: * valid, > best\n\n"
+        out << "Status codes: * valid, > best, r unresolved\n\n"
         line = ipv6 ? "%-3s %-24s %-18s %-6s %-10s %-14s %s\n" : "%-3s %-18s %-15s %-6s %-10s %-14s %s\n"
         out << format(line, '', 'Network', 'Next Hop', 'LocPrf', 'Labels', 'Route Targets', 'Path')
         rows.group_by { |r| r['rd'] }.each do |rd, list|
           out << "Route Distinguisher: #{rd}\n"
           list.each do |r|
-            out << format(line, r['best'] ? '*>' : '*', r['prefix'], r['next_hop'] || '-', r['local_pref'] || '',
+            # RFC 4364 section 5: no transport to the next hop, so not
+            # in any VRF (Rib::L3vpn#annotate).
+            code = r['resolved'] == false ? 'r' : (r['best'] ? '*>' : '*')
+            out << format(line, code, r['prefix'], r['next_hop'] || '-', r['local_pref'] || '',
                           Array(r['labels']).join('/'), Array(r['route_targets']).join(' '),
                           [r['as_path'] == 'empty' ? nil : r['as_path'], origin_code(r['origin'])].compact.join(' '))
+            out << "      #{r['unresolved']}\n" if r['unresolved']
           end
         end
         out

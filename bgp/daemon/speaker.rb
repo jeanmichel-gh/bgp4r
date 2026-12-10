@@ -1785,7 +1785,8 @@ module BGP
       # `show.vpn`: the VPN-IPv4 routes this PE sends, with peer nil, then
       # the ones it received, one row each.
       def vpn_rows
-        (@vpn_exporter ? @vpn_exporter.rows : []) + @vpn.rows
+        rows = (@vpn_exporter ? @vpn_exporter.rows : []) + @vpn.rows
+        @l3vpn ? @l3vpn.annotate(rows) : rows
       end
 
       # `show.evpn`: the EVPN routes received, one row each. With
