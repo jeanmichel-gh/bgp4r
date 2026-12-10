@@ -1018,9 +1018,12 @@ route's gateway is the BGP next hop itself, or there is none (a next
 hop on a connected subnet), or the gateway and device are a `php`
 adjacency named for that next hop. Anything else is **unresolved**:
 the VPN route is not installed in any VRF (one installed before is
-removed), `show.vrf`'s row says `unresolved: NH: no transport label,
-and its IGP next hop GW dev D is not the BGP next hop nor a php
-adjacency (RFC 4364 section 5)`, `show.vpn` marks the route, and it
+removed), `show.vrf`'s row has `installed` false and an `error`
+that starts `unresolved:`, such as `unresolved: NH: no transport
+label, and its IGP next hop GW dev D is not the BGP next hop nor a php
+adjacency (RFC 4364 section 5)` (`next hops GW1 dev D1, GW2 dev D2
+are` for a multipath route), `show.vpn`'s row has `resolved` false
+and the same reason in `unresolved`, and the route
 comes back with both labels when the transport does. `php` is bound to
 the adjacency, gateway and device, and not to the next hop alone, so
 the same PE rerouted through a P router with no label is unresolved
@@ -1580,7 +1583,7 @@ below.
 | `show.macvrfs` | the MAC-VRFs: VNI, RD, Route Targets, vtep4rd's state for the VNI, the flood VTEPs, the local and remote MAC counts, `encapsulation`; over MPLS also `labels` (ours) and `flood_labels` (each flood VTEP's BUM label); over SRv6 `sids` (ours, nil until installed) and `flood_sids` (each flood VTEP's End.DT2M SID). docs/design/evpn.md, pull request 2; docs/design/evpn-mpls.md, pull request 1 | built |
 | `show.macvrf` | one MAC-VRF's MACs, `vni` required: the remote ones from type 2 routes, with their VTEP and sequence (and over MPLS their `label`, over SRv6 their `sid`), and the local ones vtep4rd learned on its ports; a port MAC that a remote route won is remote from the sync that tells vtep4rd, not local beside it until the next | built |
 | `show.vrfs` | the VRFs: name, table, RD, Route Targets, the device's state, routes imported and installed; with an `srv6:` block, each VRF that gives out a SID has `srv6`: `sid`, `behavior` and `state` (installed, or why not), or a list of those with `family` under `srv6: per_af` | built |
-| `show.vrf` | each VRF's imported routes: what is pushed, where it goes, installed or why not; `vrf` picks one. A route over SRv6 has `transport` `srv6`, its `sid` and `mode` (`encap`), and the gateway and device of the kernel's route to the SID | built |
+| `show.vrf` | each VRF's imported routes: what is pushed, where it goes, installed or why not (`error`, which starts `unresolved:` for a next hop with no usable transport, RFC 4364 section 5); `vrf` picks one. A route over SRv6 has `transport` `srv6`, its `sid` and `mode` (`encap`), and the gateway and device of the kernel's route to the SID | built |
 | `show.rpki` | the RTR caches of `rpki:`, one row each: address, port, preference, state, Session ID, serial, VRP counts, the three intervals (docs/rpki.md) | built |
 | `show.rpki_vrps` | the VRPs origin validation uses now | built |
 | `show.bmp` | the BMP stations of `bmp:`, one row each: where, up or connecting, sessions, messages sent, since when, the views monitored (docs/bmp.md) | built |
