@@ -995,6 +995,8 @@ l3vpn:
   transport: mpls                  # the default: the IGP's labels to the next hop
   tunnels:                         # or GRE toward these PEs
     10.255.0.9: { gre: gre-pe9 }
+    10.255.0.2:                      # or the adjacency over which this PE
+      php: { via: 10.0.12.2, dev: eth2 }   # is next door (a list for several)
 ```
 
 `mpls` reads the kernel's route to the BGP next hop (`ip -j route get`),
@@ -1002,7 +1004,36 @@ where isisd or FRR put their SR label, and pushes it over the VPN label:
 `ip route replace vrf A P encap mpls 17003/24001 via GW dev D proto bgp`.
 `gre` pushes the VPN label alone into the tunnel: `encap mpls 24001 dev
 gre-pe9`. A next hop with no transport is unreachable, so the decision
-process passes over it. `ip monitor route` tells bgp4rd when the kernel's
+process passes over it.
+
+**A route with no label is not implicit null.** RFC 4364 section 5
+sends the VPN label alone only when the IGP next hop is the BGP next
+hop and penultimate hop popping is used; through any other router the
+VPN label alone is dropped there. The kernel's route cannot tell the
+two apart: a loopback reached by PHP and a loopback whose LDP or SR
+label went are both the IGP's route via a neighbor's interface
+address, with no `encap`, and the kernel refuses label 3 in an encap.
+So with no label, bgp4rd sends the VPN label alone only when the
+route's gateway is the BGP next hop itself, or there is none (a next
+hop on a connected subnet), or the gateway and device are a `php`
+adjacency named for that next hop. Anything else is **unresolved**:
+the VPN route is not installed in any VRF (one installed before is
+removed), `show.vrf`'s row says `unresolved: NH: no transport label,
+and its IGP next hop GW dev D is not the BGP next hop nor a php
+adjacency (RFC 4364 section 5)`, `show.vpn` marks the route, and it
+comes back with both labels when the transport does. `php` is bound to
+the adjacency, gateway and device, and not to the next hop alone, so
+the same PE rerouted through a P router with no label is unresolved
+again. Each member of a multipath route counts: when the member
+`ip route get` picks is not usable, `ip -j route get fibmatch` lists
+them all, and the first with a label is taken, else the first usable
+one without; a member the kernel flags `dead` or `linkdown` is neither.
+A VRF chooses from every path the VPN table did not set aside, not
+only each RD and prefix's winner, so when the winner's transport goes
+a backup path for the same RD with a whole label stack is installed;
+`candidates` in `show.vrf` counts them. A delete the kernel refuses is
+asked again a few seconds later, until the kernel no longer holds the
+route. `ip monitor route` tells bgp4rd when the kernel's
 routes change, and the VRFs follow the IGP. Routes go in with `proto
 bgp`; at start and stop bgp4rd flushes its own and nothing else. A VRF
 whose device is missing, or not on its table, gets nothing, and
@@ -1542,7 +1573,7 @@ below.
 | `show.fib` | what the daemon believes is in the kernel table, and what failed | built |
 | `show.link_state` | BGP-LS routes: sent as a Producer, and received per peer | built |
 | `show.unreachability` | Unreachability reports, SAFI 81 and EVPN route type 254: those this speaker makes, and those received per peer, with their reporters | built |
-| `show.vpn` | the VPN-IPv4 and VPN-IPv6 routes received (AFI 1 and 2 / SAFI 128), one row each: RD, prefix, peer, next hop, labels, Route Targets, Site of Origin (`soo`), `originator_id` and `cluster_list`, best; and those this PE sends, with peer null, reason `local` and their `vrf`. A route with an SRv6 L3 Service TLV (RFC 9252) has `srv6`: `sid` (whole, put back together when transposed), `behavior`, `structure`, `transposed`, and `invalid` when section 7 makes it ineligible. An own row has `srv6` too when the route goes to an `srv6: true` neighbor, the SID as sent, and keeps its MPLS `labels` | built |
+| `show.vpn` | the VPN-IPv4 and VPN-IPv6 routes received (AFI 1 and 2 / SAFI 128), one row each: RD, prefix, peer, next hop, labels, Route Targets, Site of Origin (`soo`), `originator_id` and `cluster_list`, best; and those this PE sends, with peer null, reason `local` and their `vrf`. A route with an SRv6 L3 Service TLV (RFC 9252) has `srv6`: `sid` (whole, put back together when transposed), `behavior`, `structure`, `transposed`, and `invalid` when section 7 makes it ineligible. An own row has `srv6` too when the route goes to an `srv6: true` neighbor, the SID as sent, and keeps its MPLS `labels`. With VRFs, a received route whose next hop a VRF resolved has `resolved` true, or false with `unresolved` saying why (RFC 4364 section 5, "VRFs" above) | built |
 | `show.vpn_labels` | each exporting VRF's label: label, VRF, the action, installed or why not | built |
 | `show.srv6_sids` | each SRv6 SID this PE gives out: SID, function, behaviour, VRF, table, family, installed or why not; a MAC-VRF's two, End.DT2U and End.DT2M, carry `macvrf`, its VNI (docs/design/evpn-srv6.md). `show.status` gains `srv6`, the locator, its prefix, structure and source. docs/design/srv6-services.md, pull request 4 | built |
 | `show.evpn` | the EVPN routes received, types 2 and 3 (AFI 25 / SAFI 70), one row per path: RD, type, key fields, originator, VNI, `label` (the field's high 20 bits, the label over MPLS), next hop, Route Targets, encapsulation, MAC Mobility, PMSI Tunnel, best; `route_type`, `rd` and `mac` narrow it. With MAC-VRFs, `imported` (their VNIs), `valid` and `invalid` (why not installed). docs/design/evpn.md, pull requests 1 and 2 | built |

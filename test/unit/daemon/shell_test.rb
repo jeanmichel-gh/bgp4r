@@ -610,4 +610,21 @@ class BGP_Daemon_Shell_Test < Test::Unit::TestCase
   def test_the_top_level_help_names_methods
     assert_match(/^  METHOD +a method by name, as show\.peers/, run_line('?').text)
   end
+
+  # A received route whose next hop is unresolved for forwarding (RFC
+  # 4364 section 5) is not valid, and its line says why.
+  def test_show_bgp_vpnv4_says_a_route_is_unresolved
+    rows = [{ 'rd' => '65000:1', 'prefix' => '192.168.2.0/24', 'next_hop' => '10.255.0.4', 'local_pref' => 100,
+              'labels' => [24000], 'route_targets' => ['65000:100'], 'as_path' => 'empty', 'origin' => 'igp', 'best' => true,
+              'resolved' => false, 'unresolved' => 'unresolved: 10.255.0.4: no transport label' },
+            { 'rd' => '65000:1', 'prefix' => '192.168.3.0/24', 'next_hop' => '10.255.0.4', 'local_pref' => 100,
+              'labels' => [24001], 'route_targets' => ['65000:100'], 'as_path' => 'empty', 'origin' => 'igp', 'best' => true,
+              'resolved' => true }]
+    shell = Shell.new(FakeClient.new(ANSWERS.merge('show.vpn' => { 'rows' => rows })), :hostname => 'r1')
+    text = shell.execute('show bgp vpnv4').text
+    assert_match(/^r +192\.168\.2\.0\/24 +10\.255\.0\.4 /, text, 'not valid: r, not *>')
+    assert_match(/^ +unresolved: 10\.255\.0\.4: no transport label$/, text)
+    assert_match(/^\*> +192\.168\.3\.0\/24 /, text)
+    assert_match(/^Status codes: \* valid, > best, r unresolved/, text)
+  end
 end

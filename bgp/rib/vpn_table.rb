@@ -87,6 +87,29 @@ module BGP
         @lock.synchronize { @winner.sort_by { |(rd, prefix), _| [rd, prefix_order(prefix)] }.collect(&:last) }
       end
 
+      # Every VpnRoute this table's decision did not set aside, the winner
+      # of each [RD, prefix] first, in RD then prefix order: what a VRF
+      # chooses from. A VRF also needs a path's transport, which this table
+      # does not know, so a backup path for the same RD has to reach it
+      # (review of #465: the winner's transport label went, and the VRF
+      # dropped the prefix though the backup's label stack was whole). A
+      # path set aside here, a loop or an unusable SRv6 SID
+      # (Decision::INELIGIBLE), is no backup.
+      def candidates
+        @lock.synchronize do
+          by_route = {}.compare_by_identity
+          @in.each_value { |h| h.each_value { |e| by_route[e.vpn_route.route] = e.vpn_route } }
+          @best.sort_by { |(rd, prefix), _| [rd, prefix_order(prefix)] }.flat_map do |_, result|
+            usable = result.eliminated.reject { |_, why| Decision::INELIGIBLE.include?(why) }.keys
+            ([result.best].compact + usable).filter_map { |r| by_route[r] }
+          end
+        end
+      end
+
+      # The table's long-lived graceful restart test, ->(route), or nil:
+      # a VRF choosing between candidates ranks them as this table does.
+      def llgr ; @lock.synchronize { @decision.llgr } ; end
+
       # True when both OPENs of a session carried the Multiprotocol
       # capability for family, AFI 1 / SAFI 128 by default (RFC 4760
       # section 8; RFC 4659 section 3.4 for AFI 2).

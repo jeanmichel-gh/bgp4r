@@ -40,8 +40,40 @@ module BGP
     #     [{"dst":"10.255.0.3","encap":{"encap_type":"mpls","dst":"17003"},
     #       "gateway":"10.0.12.2","dev":"eth2",...}]
     #
-    #   A neighbor's loopback reached by PHP has no encap: no label. A next
-    #   hop on a connected subnet has no gateway: the next hop is the via.
+    #   A next hop on a connected subnet has no gateway: the next hop is
+    #   the via.
+    #
+    #   **No label is not implicit null.** RFC 4364 section 5 sends the
+    #   VPN label alone only "If the BGP Next Hop and the IGP Next Hop are
+    #   the same, and if penultimate hop popping is used"; otherwise "the
+    #   IGP Next Hop will have assigned a label [...] The tunnel label
+    #   gets pushed on as the packet's top label". The kernel's route
+    #   cannot say which: a loopback reached by PHP and a loopback whose
+    #   transport label went (ldp4rd's overlay gone, routescope
+    #   docs/design/ldp.md amendment 1) are both the IGP's route, via a
+    #   neighbor's interface address, no encap; and the kernel refuses
+    #   label 3 in an encap ("Implicit NULL Label (3) can not be used in
+    #   encapsulation", measured, kernel 7.0). So a member with no label
+    #   is usable only when its gateway is the BGP next hop, or there is
+    #   none, or it is the adjacency the l3vpn: block names for that next
+    #   hop, `php: { via:, dev: }`, gateway and device both. Any other is
+    #   unresolved (UNRESOLVED), and the VPN route goes out of the VRF:
+    #   the VPN label alone through a P router is dropped there (ldp4r's
+    #   PE-P-PE test, 2026-12-10). The adjacency is bound to its gateway
+    #   and device and not to the next hop alone, so an IGP reroute of
+    #   that PE through a P router is unresolved again (the owner's
+    #   decision, 2026-12-10).
+    #
+    #   Per ECMP member: `route get` answers the one member the kernel
+    #   picks; when it is not usable, `route get fibmatch` answers every
+    #   member (measured, iproute2 6.19, kernel 7.0):
+    #
+    #     [{"dst":"10.255.0.4","metric":20,"nexthops":[{"encap":{"encap_type":
+    #       "mpls","dst":"25001"},"gateway":"10.0.11.2","dev":"ea",...},
+    #       {"gateway":"10.0.12.2","dev":"eb",...}]}]
+    #
+    #   and the first with a label is taken, else the first usable one
+    #   with none.
     #
     # * **gre**: the VPN label alone, into a GRE tunnel toward that PE
     #   (section 5, RFC 4023). The lab makes the tunnel; this checks it
@@ -83,16 +115,26 @@ module BGP
       # gateway's MAC address. L3vpn#waiting? looks for it.
       NO_ARP = 'no ARP entry for'
 
-      attr_reader :default, :tunnels
+      # How a Hop's error starts when the next hop is unresolved for
+      # forwarding: no transport label and not the egress PE next door.
+      UNRESOLVED = 'unresolved:'
+
+      # The next hop flags of a member that forwards nothing.
+      DOWN = %w[dead linkdown].freeze
+
+      attr_reader :default, :tunnels, :php
 
       # default: 'mpls' or 'gre', for a next hop with no tunnel named.
       # tunnels: next hop => GRE device, the PEs reached over GRE.
-      def initialize(default: 'mpls', tunnels: {}, bin: 'ip', runner: nil)
+      # php: next hop => [{ 'via' =>, 'dev' => }], the adjacencies over
+      # which that PE is next door, with penultimate hop popping.
+      def initialize(default: 'mpls', tunnels: {}, php: {}, bin: 'ip', runner: nil)
         unless TRANSPORTS.include?(default.to_s)
           raise ArgumentError, "l3vpn: transport is #{TRANSPORTS.join(' or ')}, not #{default.inspect}"
         end
         @default = default.to_s
         @tunnels = tunnels.to_h { |nh, dev| [nh.to_s, dev.to_s] }
+        @php = php.to_h { |nh, list| [nh.to_s, Array(list).collect { |a| { 'via' => a['via'].to_s, 'dev' => a['dev'].to_s } }] }
         @bin = bin
         @runner = runner
       end
@@ -103,15 +145,39 @@ module BGP
       #     transport: mpls                  # the default
       #     tunnels:
       #       10.255.0.9: { gre: gre-pe9 }   # next hop => its GRE device
+      #       10.255.0.2:                    # or the adjacency over which
+      #         php: { via: 10.0.12.2, dev: eth2 }   # that PE is next door
+      #
+      # php takes one adjacency or a list of them.
       def self.from_config(c, **opts)
         c ||= {}
-        tunnels = (c['tunnels'] || {}).to_h do |nh, t|
-          dev = t.is_a?(Hash) ? t['gre'] : nil
-          raise ArgumentError, "l3vpn: tunnels: #{nh}: name the device, { gre: DEVICE }" if dev.to_s.empty?
+        tunnels = {}
+        php = {}
+        (c['tunnels'] || {}).each do |nh, t|
+          at = "l3vpn: tunnels: #{nh}"
           (IPAddr.new(nh.to_s) rescue raise(ArgumentError, "l3vpn: tunnels: #{nh.inspect} is not an address"))
-          [nh.to_s, dev]
+          t = {} unless t.is_a?(Hash)
+          raise ArgumentError, "#{at}: gre or php, not both" if t.key?('gre') && t.key?('php')
+          if t.key?('php')
+            php[nh.to_s] = php_adjacencies(at, t['php'])
+          elsif !t['gre'].to_s.empty?
+            tunnels[nh.to_s] = t['gre']
+          else
+            raise ArgumentError, "#{at}: name the device, { gre: DEVICE }, or the adjacency, { php: { via:, dev: } }"
+          end
         end
-        new(default: c.fetch('transport', 'mpls'), tunnels: tunnels, **opts)
+        new(default: c.fetch('transport', 'mpls'), tunnels: tunnels, php: php, **opts)
+      end
+
+      def self.php_adjacencies(at, value)
+        list = value.is_a?(Array) ? value : [value]
+        list.collect do |a|
+          unless a.is_a?(Hash) && !a['via'].to_s.empty? && !a['dev'].to_s.empty?
+            raise ArgumentError, "#{at}: php: name the adjacency, { via: ADDRESS, dev: DEVICE }"
+          end
+          (IPAddr.new(a['via'].to_s) rescue raise(ArgumentError, "#{at}: php: via #{a['via'].inspect} is not an address"))
+          { 'via' => a['via'].to_s, 'dev' => a['dev'].to_s }
+        end
       end
 
       # The Hop toward next_hop, for a route of IPv4 (ipv6 false) or IPv6.
@@ -206,11 +272,50 @@ module BGP
         r = execute([@bin, '-j', 'route', 'get', nh])
         return Hop.new('mpls', nil, nil, nil, "no route to #{nh}: #{r.output.strip}") unless r.ok?
         route = JSON.parse(r.output).first or return Hop.new('mpls', nil, nil, nil, "no route to #{nh}")
-        encap = route['encap']
-        labels = encap && encap['encap_type'] == 'mpls' ? encap['dst'].to_s.split('/').collect(&:to_i) : []
-        Hop.new('mpls', labels, route['gateway'] || nh, route['dev'], nil)
+        picked = member(nh, route)
+        return picked if usable?(nh, picked)
+        members = all_members(nh)
+        members = [picked] if members.nil? || members.empty?
+        found = members.find { |m| m.labels.any? } || members.find { |m| usable?(nh, m) }
+        return found if found
+        hops = members.collect { |m| "#{m.gateway} dev #{m.dev}" }.uniq
+        Hop.new('mpls', nil, nil, nil,
+                "#{UNRESOLVED} #{nh}: no transport label, and its IGP next hop#{hops.size > 1 ? 's' : ''} " \
+                "#{hops.join(', ')} #{hops.size > 1 ? 'are' : 'is'} not the BGP next hop nor a php adjacency " \
+                '(RFC 4364 section 5)')
       rescue JSON::ParserError => e
         Hop.new('mpls', nil, nil, nil, "ip route get #{nh}: #{e.message}")
+      end
+
+      # One route, or one member of a multipath route, as a Hop: its
+      # labels top first, and its gateway, the next hop itself when it
+      # has none (a connected subnet).
+      def member(nh, m)
+        encap = m['encap']
+        labels = encap && encap['encap_type'] == 'mpls' ? encap['dst'].to_s.split('/').collect(&:to_i) : []
+        Hop.new('mpls', labels, m['gateway'] || nh, m['dev'], nil)
+      end
+
+      # A label, or none where the VPN label alone is right: the gateway
+      # is the BGP next hop (or there is none), or it and the device are
+      # an adjacency php names for that next hop.
+      def usable?(nh, hop)
+        return true if hop.labels.any? || hop.gateway == nh
+        @php.fetch(nh, []).any? { |a| a['via'] == hop.gateway && a['dev'] == hop.dev }
+      end
+
+      # Every live member of the route the kernel matches for nh, or nil
+      # when it cannot say. A member the kernel flags dead or linkdown
+      # forwards nothing, so it is neither a transport nor an adjacency:
+      # with its link down, fibmatch still lists it, flagged
+      # `["dead","linkdown"]` (the review of #465, reproduced on ospflab).
+      def all_members(nh)
+        r = execute([@bin, '-j', 'route', 'get', 'fibmatch', nh])
+        return nil unless r.ok?
+        route = JSON.parse(r.output).first or return nil
+        Array(route['nexthops'] || [route]).reject { |m| (Array(m['flags']) & DOWN).any? }.collect { |m| member(nh, m) }
+      rescue JSON::ParserError
+        nil
       end
 
       def gre(dev)

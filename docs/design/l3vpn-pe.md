@@ -154,7 +154,9 @@ r1$ ip -j route get 10.255.0.4
 ```
 
 FRR's f1 gives the same shape. When the far PE is the next router, PHP
-leaves no label and the route has no `encap`.
+leaves no label and the route has no `encap`; so does a route whose
+transport label went, which is why no label alone is not read as PHP
+(below, and `docs/daemon.md`, VRFs).
 
 **Two daemons can share a PE.** In containerlab, a node with
 `network-mode: container:pe1` runs in pe1's network namespace: tested
@@ -245,8 +247,12 @@ them. With r1's route of isis4r-sr above and a VPN label 24001:
 ip route replace vrf A 192.168.2.0/24 encap mpls 18004/24001 via 10.0.23.2 dev eth2 proto bgp
 ```
 
-With no `encap` (PHP, the far PE is next door) it pushes the VPN label
-alone. With no route to the next hop, the VPN route is unusable in that
+With no `encap` it pushes the VPN label alone only when the far PE is
+next door: the gateway is the BGP next hop, or the route has none, or
+the gateway and device are a `php` adjacency the `l3vpn:` block names
+for it. Otherwise the route is unresolved and not installed (amended
+2026-12-10, after ldp4r's PE-P-PE test found the VPN label alone sent
+through a P router, which dropped it). With no route to the next hop, the VPN route is unusable in that
 VRF: RFC 4364 section 4.3.2 presupposes "that an MPLS packet carrying
 such a label can be tunneled [...] to the router that is the BGP next
 hop".

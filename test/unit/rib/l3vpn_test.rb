@@ -67,6 +67,8 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
         result(argv, 0, JSON.generate([{ 'ifname' => name, 'linkinfo' => { 'info_kind' => 'vrf', 'info_data' => { 'table' => t } } }]))
       in ['-j', '-6', 'route', 'get', 'fibmatch', sid]
         @sids[sid] ? result(argv, 0, @sids[sid]) : result(argv, 2, "RTNETLINK answers: Network is unreachable\n")
+      in ['-j', 'route', 'get', 'fibmatch', nh]
+        @next_hops[nh] ? result(argv, 0, @next_hops[nh]) : result(argv, 2, "RTNETLINK answers: Network is unreachable\n")
       in ['-j', 'route', 'get', nh]
         @next_hops[nh] ? result(argv, 0, @next_hops[nh]) : result(argv, 2, "RTNETLINK answers: Network is unreachable\n")
       in ['-j', 'link', 'show', 'dev', dev]
@@ -538,6 +540,127 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
     @kernel.next_hops['10.255.0.3'] = '[{"dst":"10.255.0.3","encap":{"encap_type":"mpls","dst":"19003"},"gateway":"10.0.13.2","dev":"eth3","flags":[]}]'
     l.sync!
     assert_equal('encap mpls 19003/24001 via 10.0.13.2 dev eth3 proto bgp', @kernel.routes['A']['192.168.2.0/30'])
+  end
+
+  # RFC 4364 section 5, the PE-P-PE case of routescope docs/design/ldp.md
+  # (amendment 1): pe2's transport label goes and the kernel's route to
+  # it is the IGP's, through p1, with no label. The VPN label alone would
+  # be dropped at p1, so the route is unresolved: out of the VRF, the row
+  # saying why, and back with both labels when the transport is.
+  def test_a_transit_next_hop_with_no_label_is_unresolved_and_comes_back
+    announce('10.255.0.3', [65000, 1], '192.168.2.0/30', 24001, [65000, 100])
+    l = l3vpn.start
+    assert_equal('encap mpls 17003/24001 via 10.0.12.2 dev eth2 proto bgp', @kernel.routes['A']['192.168.2.0/30'])
+    labelled = @kernel.next_hops['10.255.0.3']
+    @kernel.next_hops['10.255.0.3'] = '[{"dst":"10.255.0.3","gateway":"10.0.12.2","dev":"eth2","flags":[]}]'
+    l.sync!
+    assert_equal({}, @kernel.routes['A'], 'not installed with the VPN label alone')
+    assert_not_include(@kernel.sent, 'route replace vrf A 192.168.2.0/30 encap mpls 24001 via 10.0.12.2 dev eth2 proto bgp')
+    r = l.rows('A').first
+    assert_equal(false, r['installed'])
+    assert_match(/\A#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.3: no transport label.*RFC 4364 section 5\)\z/, r['error'])
+    @kernel.next_hops['10.255.0.3'] = labelled
+    l.sync!
+    assert_equal('encap mpls 17003/24001 via 10.0.12.2 dev eth2 proto bgp', @kernel.routes['A']['192.168.2.0/30'])
+  end
+
+  # Review of #465, finding 2: two paths for one RD and prefix, and the
+  # preferred one's transport label goes. The VPN table's winner is the
+  # preferred path whatever its transport, so the VRF has to look past
+  # it to the backup, whose label stack is whole.
+  def test_a_backup_path_for_the_same_rd_is_used_when_the_best_ones_transport_goes
+    announce('10.255.0.3', [65000, 1], '192.168.2.0/30', 24001, [65000, 100], local_pref: 200)
+    announce('10.255.0.4', [65000, 1], '192.168.2.0/30', 24011, [65000, 100], local_pref: 100)
+    l = l3vpn.start
+    assert_equal('encap mpls 17003/24001 via 10.0.12.2 dev eth2 proto bgp', @kernel.routes['A']['192.168.2.0/30'])
+    @kernel.next_hops['10.255.0.3'] = '[{"dst":"10.255.0.3","gateway":"10.0.12.2","dev":"eth2","flags":[]}]'
+    l.sync!
+    assert_equal('encap mpls 17004/24011 via 10.0.12.2 dev eth2 proto bgp', @kernel.routes['A']['192.168.2.0/30'])
+    assert_equal(['10.255.0.4', true, 2], l.rows('A').first.values_at('peer', 'installed', 'candidates'))
+  end
+
+  # The VPN table's own decision still sets a path aside before the VRF
+  # sees it: one that loops through this PE's cluster is no backup. The
+  # cluster ID is one only the table knows, so the VRF's decision could
+  # not catch the loop itself.
+  def test_a_path_the_vpn_table_sets_aside_is_no_backup
+    @table = BGP::Rib::VpnTable.new(local_as: 65000, router_id: '10.255.0.1', cluster_id: '10.9.9.9')
+    announce('10.255.0.3', [65000, 1], '192.168.2.0/30', 24001, [65000, 100], local_pref: 200)
+    pa = BGP::Path_attribute.new(
+      BGP::Origin.new(0), BGP::As_path.new, BGP::Local_pref.new(100), BGP::Originator_id.new('10.255.0.4'),
+      BGP::Cluster_list.new('10.9.9.9'),
+      BGP::Mp_reach.new(:safi => 128, :nexthop => ['10.255.0.4'],
+                        :nlris => [{ :prefix => '192.168.2.0/30', :rd => [65000, 1], :label => 24011 }]),
+      BGP::Extended_communities.new(BGP::Route_target.new(65000, 100)))
+    u = BGP::Update.new(BGP::Update.new(pa).encode)
+    @table.apply('10.255.0.4', BGP::Rib::PeerAdapter.vpn_operations(u, peer('10.255.0.4')))
+    @kernel.next_hops['10.255.0.3'] = '[{"dst":"10.255.0.3","gateway":"10.0.12.2","dev":"eth2","flags":[]}]'
+    l = l3vpn.start
+    assert_equal({}, @kernel.routes['A'])
+    assert_match(/\A#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.3: /, l.rows('A').first['error'])
+  end
+
+  # The VRF ranks a backup as the VPN table does: an LLGR stale path
+  # (RFC 9494 section 4.4) loses to a fresh one whatever its LOCAL_PREF.
+  def test_the_vrf_ranks_paths_with_the_tables_llgr_rule
+    @table.llgr = ->(r) { r.next_hop == '10.255.0.3' }
+    announce('10.255.0.3', [65000, 1], '192.168.2.0/30', 24001, [65000, 100], local_pref: 200)
+    announce('10.255.0.4', [65000, 1], '192.168.2.0/30', 24011, [65000, 100], local_pref: 100)
+    assert_equal('10.255.0.4', @table.winners.first.route.next_hop, 'the table\'s choice')
+    l3vpn.start
+    assert_equal('encap mpls 17004/24011 via 10.0.12.2 dev eth2 proto bgp', @kernel.routes['A']['192.168.2.0/30'])
+  end
+
+  # Review of #465, finding 3: the kernel refuses the delete of a route
+  # whose transport went. It stays pending, and the next sync deletes it.
+  def test_a_refused_delete_is_tried_again
+    announce('10.255.0.3', [65000, 1], '192.168.2.0/30', 24001, [65000, 100])
+    l = l3vpn.start
+    @kernel.next_hops['10.255.0.3'] = '[{"dst":"10.255.0.3","gateway":"10.0.12.2","dev":"eth2","flags":[]}]'
+    @kernel.refuse = 'route del'
+    l.sync!
+    assert_include(@kernel.routes['A'].keys, '192.168.2.0/30', 'the kernel refused the delete')
+    assert_true(l.waiting?, 'so VrfSync syncs again with no route event')
+    @kernel.refuse = nil
+    l.sync!
+    assert_equal({}, @kernel.routes['A'])
+    assert_false(l.waiting?)
+  end
+
+  # A VRF whose device is missing says so on every row, over what its
+  # next hops' transport says: found by vpn_daemon_test.rb, where the
+  # host's default route made the next hop unresolved too.
+  def test_a_missing_device_is_the_rows_error_over_an_unresolved_next_hop
+    @kernel.next_hops['10.255.0.3'] = '[{"dst":"10.255.0.3","gateway":"10.0.12.2","dev":"eth2","flags":[]}]'
+    @kernel.devices.delete('A')
+    announce('10.255.0.3', [65000, 1], '192.168.2.0/30', 24001, [65000, 100])
+    l = l3vpn.start
+    assert_match(/\Ano VRF device A: /, l.rows('A').first['error'])
+  end
+
+  # An adjacent egress PE named in the l3vpn: block: the VPN label alone.
+  def test_a_php_adjacency_installs_the_vpn_label_alone
+    @kernel.next_hops['10.255.0.3'] = '[{"dst":"10.255.0.3","gateway":"10.0.12.2","dev":"eth2","flags":[]}]'
+    announce('10.255.0.3', [65000, 1], '192.168.2.0/30', 24001, [65000, 100])
+    l3vpn(transport: { 'tunnels' => { '10.255.0.3' => { 'php' => { 'via' => '10.0.12.2', 'dev' => 'eth2' } } } }).start
+    assert_equal('encap mpls 24001 via 10.0.12.2 dev eth2 proto bgp', @kernel.routes['A']['192.168.2.0/30'])
+  end
+
+  # show.vpn: a received route whose next hop a VRF resolved says so,
+  # and an unresolved one says why. A route whose next hop no VRF
+  # needed, and one this PE sends, are left as they are.
+  def test_show_vpn_rows_say_whether_the_next_hop_resolved
+    @kernel.next_hops['10.255.0.4'] = '[{"dst":"10.255.0.4","gateway":"10.0.12.2","dev":"eth2","flags":[]}]'
+    announce('10.255.0.3', [65000, 1], '192.168.2.0/30', 24001, [65000, 100])
+    announce('10.255.0.4', [65000, 4], '192.168.4.0/30', 24004, [65000, 100])
+    announce('10.255.0.9', [65000, 9], '10.9.0.0/16', 24009, [65000, 999])
+    l = l3vpn.start
+    rows = l.annotate(@table.rows + [{ 'rd' => '65000:1', 'prefix' => '192.168.1.0/30', 'peer' => nil, 'next_hop' => nil }])
+    by = rows.to_h { |r| [r['prefix'], r] }
+    assert_equal([true, nil], by['192.168.2.0/30'].values_at('resolved', 'unresolved'))
+    assert_equal(false, by['192.168.4.0/30']['resolved'])
+    assert_match(/\A#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.4: /, by['192.168.4.0/30']['unresolved'])
+    assert_equal([false, false], [by['10.9.0.0/16'].key?('resolved'), by['192.168.1.0/30'].key?('resolved')])
   end
 
   def test_gre_sends_the_vpn_label_into_the_tunnel
