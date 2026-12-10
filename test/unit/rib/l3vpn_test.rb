@@ -60,7 +60,7 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
     def call(argv)
       line = argv.join(' ')
       @sent << line unless line.include?(' -j ')
-      return result(argv, 2, "RTNETLINK answers: Invalid argument\n") if @refuse && line.include?(@refuse)
+      return result(argv, 2, "RTNETLINK answers: Invalid argument\n") if Array(@refuse).any? { |r| line.include?(r) }
       case argv[1..]
       in ['-j', '-d', 'link', 'show', 'dev', name]
         t = @devices[name] or return result(argv, 1, "Device \"#{name}\" does not exist.\n")
@@ -622,6 +622,28 @@ class TestBgpRibL3vpn < Test::Unit::TestCase
     assert_include(@kernel.routes['A'].keys, '192.168.2.0/30', 'the kernel refused the delete')
     assert_true(l.waiting?, 'so VrfSync syncs again with no route event')
     @kernel.refuse = nil
+    l.sync!
+    assert_equal({}, @kernel.routes['A'])
+    assert_false(l.waiting?)
+  end
+
+  # Review of #465 after merge, finding 2: the delete is refused, then
+  # the next sync's read of the VRF's routes fails. A failed read is not
+  # an empty table, so the delete stays pending and goes once both work.
+  def test_a_failed_read_keeps_a_refused_delete_pending
+    announce('10.255.0.3', [65000, 1], '192.168.2.0/30', 24001, [65000, 100])
+    l = l3vpn.start
+    @kernel.next_hops['10.255.0.3'] = '[{"dst":"10.255.0.3","gateway":"10.0.12.2","dev":"eth2","flags":[]}]'
+    @kernel.refuse = 'route del'
+    l.sync!
+    @kernel.refuse = ['route del', 'route show vrf A proto bgp']
+    l.sync!
+    assert_true(l.waiting?, 'still pending after a failed read')
+    @kernel.refuse = 'route show vrf A proto bgp'
+    l.sync!
+    assert_equal({}, @kernel.routes['A'], 'the delete goes though the read still fails')
+    @kernel.refuse = nil
+    l.sync!
     l.sync!
     assert_equal({}, @kernel.routes['A'])
     assert_false(l.waiting?)

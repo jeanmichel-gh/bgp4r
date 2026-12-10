@@ -273,9 +273,21 @@ module BGP
         return Hop.new('mpls', nil, nil, nil, "no route to #{nh}: #{r.output.strip}") unless r.ok?
         route = JSON.parse(r.output).first or return Hop.new('mpls', nil, nil, nil, "no route to #{nh}")
         picked = member(nh, route)
-        return picked if usable?(nh, picked)
-        members = all_members(nh)
-        members = [picked] if members.nil? || members.empty?
+        # route get answers a hop on a down link with empty flags (kernel
+        # 7.0, ignore_routes_with_linkdown 0, measured); only fibmatch
+        # flags it. So the hop it picks is used only when fibmatch has it
+        # live, or cannot say.
+        all = all_members(nh)
+        live = all && all.reject { |_, down| down.any? }.collect(&:first)
+        if all && !all.empty? && live.empty?
+          hops = all.collect { |m, _| "#{m.gateway} dev #{m.dev}" }.uniq
+          flags = all.flat_map(&:last).uniq
+          return Hop.new('mpls', nil, nil, nil,
+                         "#{UNRESOLVED} #{nh}: its IGP next hop#{hops.size > 1 ? 's' : ''} #{hops.join(', ')} " \
+                         "#{hops.size > 1 ? 'are' : 'is'} down (#{flags.join(', ')})")
+        end
+        members = live.nil? || live.empty? ? [picked] : live
+        return picked if usable?(nh, picked) && members.any? { |m| [m.gateway, m.dev] == [picked.gateway, picked.dev] }
         found = members.find { |m| m.labels.any? } || members.find { |m| usable?(nh, m) }
         return found if found
         hops = members.collect { |m| "#{m.gateway} dev #{m.dev}" }.uniq
@@ -304,16 +316,17 @@ module BGP
         @php.fetch(nh, []).any? { |a| a['via'] == hop.gateway && a['dev'] == hop.dev }
       end
 
-      # Every live member of the route the kernel matches for nh, or nil
-      # when it cannot say. A member the kernel flags dead or linkdown
-      # forwards nothing, so it is neither a transport nor an adjacency:
-      # with its link down, fibmatch still lists it, flagged
-      # `["dead","linkdown"]` (the review of #465, reproduced on ospflab).
+      # Every member of the route the kernel matches for nh, each as
+      # [Hop, the DOWN flags it carries], or nil when it cannot say. A
+      # member flagged dead or linkdown forwards nothing, so it is neither
+      # a transport nor an adjacency. With its link down fibmatch still
+      # lists it: `["linkdown"]` with ignore_routes_with_linkdown 0, the
+      # default, `["dead","linkdown"]` with 1 (measured on ospflab).
       def all_members(nh)
         r = execute([@bin, '-j', 'route', 'get', 'fibmatch', nh])
         return nil unless r.ok?
         route = JSON.parse(r.output).first or return nil
-        Array(route['nexthops'] || [route]).reject { |m| (Array(m['flags']) & DOWN).any? }.collect { |m| member(nh, m) }
+        Array(route['nexthops'] || [route]).collect { |m| [member(nh, m), Array(m['flags']) & DOWN] }
       rescue JSON::ParserError
         nil
       end

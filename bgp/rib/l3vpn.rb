@@ -432,7 +432,10 @@ module BGP
       def apply(v, want, rows)
         have = @installed[v.name]
         kernel = kernel_routes(v)
-        have.delete_if { |prefix, argv| !VrfFib.same?(argv, kernel[prefix]) }
+        # A failed read says nothing about what the kernel holds: have
+        # stays as it was, so a refused delete stays pending (review of
+        # #465 after merge) and an install is not sent twice for nothing.
+        have.delete_if { |prefix, argv| !VrfFib.same?(argv, kernel[prefix]) } if kernel
         # A refused delete stays in have, so the next sync asks again, and
         # waiting? makes VrfSync run one; the read above drops it once the
         # kernel no longer holds it.
@@ -459,14 +462,18 @@ module BGP
       end
 
       # The VRF's proto bgp routes as the kernel has them, both families:
-      # prefix => [labels, gateway, dev], as VrfFib.signature gives them.
+      # prefix => [labels, gateway, dev], as VrfFib.signature gives them;
+      # or nil when either read failed, which is not an empty table.
       def kernel_routes(v)
         require 'json' # here, as View#json does: see vpn_transport.rb
-        [@fib.installed_argv(v.name), @fib.installed6_argv(v.name)].flat_map { |argv| read_routes(argv) }.to_h do |r|
-          [normalize(r['dst'].to_s), VrfFib.kernel_signature(r)]
+        rows = [@fib.installed_argv(v.name), @fib.installed6_argv(v.name)].collect do |argv|
+          r = @fib.run(argv)
+          return nil unless r.ok?
+          Array(JSON.parse(r.output))
         end
-      rescue IPAddr::Error
-        {}
+        rows.flatten.to_h { |r| [normalize(r['dst'].to_s), VrfFib.kernel_signature(r)] }
+      rescue IPAddr::Error, JSON::ParserError
+        nil
       end
 
       # Forgets each label route the kernel no longer has, or has toward

@@ -1031,12 +1031,17 @@ again. Each member of a multipath route counts: when the member
 `ip route get` picks is not usable, `ip -j route get fibmatch` lists
 them all, and the first with a label is taken, else the first usable
 one without; a member the kernel flags `dead` or `linkdown` is neither.
+That holds for the hop `ip route get` answers too, which carries no
+flags even when its link is down, so every lookup also asks `fibmatch`;
+with every member down the route is unresolved and the row says which
+are down.
 A VRF chooses from every path the VPN table did not set aside, not
 only each RD and prefix's winner, so when the winner's transport goes
 a backup path for the same RD with a whole label stack is installed;
 `candidates` in `show.vrf` counts them. A delete the kernel refuses is
-asked again a few seconds later, until the kernel no longer holds the
-route. `ip monitor route` tells bgp4rd when the kernel's
+asked again a few seconds later, until a delete succeeds or a read of
+the VRF's routes no longer finds it; a read that fails proves nothing,
+so the delete stays pending. `ip monitor route` tells bgp4rd when the kernel's
 routes change, and the VRFs follow the IGP. Routes go in with `proto
 bgp`; at start and stop bgp4rd flushes its own and nothing else. A VRF
 whose device is missing, or not on its table, gets nothing, and
