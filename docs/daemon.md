@@ -1034,7 +1034,9 @@ one without; a member the kernel flags `dead` or `linkdown` is neither.
 That holds for the hop `ip route get` answers too, which carries no
 flags even when its link is down, so every lookup also asks `fibmatch`;
 with every member down the route is unresolved and the row says which
-are down.
+are down. `fibmatch` is the later of the two reads, so its member on
+that gateway and device gives the labels: a label withdrawn between
+them is not used.
 A VRF chooses from every path the VPN table did not set aside, not
 only each RD and prefix's winner, so when the winner's transport goes
 a backup path for the same RD with a whole label stack is installed;

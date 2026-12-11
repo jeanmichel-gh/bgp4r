@@ -287,7 +287,11 @@ module BGP
                          "#{hops.size > 1 ? 'are' : 'is'} down (#{flags.join(', ')})")
         end
         members = live.nil? || live.empty? ? [picked] : live
-        return picked if usable?(nh, picked) && members.any? { |m| [m.gateway, m.dev] == [picked.gateway, picked.dev] }
+        # fibmatch is the later read, so the live member on route get's
+        # gateway and device is taken with its own labels: a label gone
+        # between the two reads is gone (review of #467).
+        same = members.find { |m| [m.gateway, m.dev] == [picked.gateway, picked.dev] }
+        return same if same && usable?(nh, same)
         found = members.find { |m| m.labels.any? } || members.find { |m| usable?(nh, m) }
         return found if found
         hops = members.collect { |m| "#{m.gateway} dev #{m.dev}" }.uniq

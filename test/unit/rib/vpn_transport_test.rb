@@ -191,6 +191,19 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
     assert_equal([[25002], '10.0.12.2', 'eb', nil], [hop.labels, hop.gateway, hop.dev, hop.error])
   end
 
+  # Review of #467: the label goes between route get and fibmatch, the
+  # gateway and device staying as they were. fibmatch is the later read,
+  # so its member's labels decide, not route get's.
+  def test_a_label_withdrawn_before_fibmatch_is_not_used
+    live = '[{"dst":"10.255.0.4","gateway":"10.0.11.2","dev":"ea","flags":[]}]'
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [live, 0] }).resolve('10.255.0.4')
+    assert_equal("#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.4: no transport label, and its IGP next hop " \
+                 '10.0.11.2 dev ea is not the BGP next hop nor a php adjacency (RFC 4364 section 5)', hop.error)
+    relabelled = live.sub('"gateway"', '"encap":{"encap_type":"mpls","dst":"25009"},"gateway"')
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [relabelled, 0] }).resolve('10.255.0.4')
+    assert_equal([[25009], '10.0.11.2', 'ea', nil], [hop.labels, hop.gateway, hop.dev, hop.error])
+  end
+
   # A labelled answer is checked against fibmatch too, and stands when
   # fibmatch says it is live, or cannot say.
   def test_a_labelled_answer_is_checked_live
