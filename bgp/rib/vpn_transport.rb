@@ -121,8 +121,12 @@ module BGP
 
       # The next hop flags of a member that forwards nothing.
       DOWN = %w[dead linkdown].freeze
-      # What the kernel says when it has no route at all.
-      NO_ROUTE = /Network is unreachable/
+      # The kernel refusing a lookup: exit 2 and its own words. No route,
+      # a throw route: Network is unreachable; an unreachable route: No
+      # route to host; blackhole: Invalid argument; prohibit: Permission
+      # denied (kernel 7.0, iproute2 6.19, measured on ospflab). iproute2
+      # failing to ask at all is exit 1 and an `Error:` line of its own.
+      NO_ROUTE = /\ARTNETLINK answers: /
 
       attr_reader :default, :tunnels, :php
 
@@ -280,8 +284,9 @@ module BGP
         # flags it. So the hop it picks is used only when fibmatch has it
         # live, or cannot say.
         all = all_members(nh)
-        # The route gone between the two reads: fibmatch's no route is an
-        # answer, and the hop route get gave is stale (review of #467).
+        # The route gone or made a discard route between the two reads:
+        # the kernel refusing fibmatch is an answer, and the hop route get
+        # gave is stale (review of #467).
         return Hop.new('mpls', nil, nil, nil, "no route to #{nh}: #{all}") if all.is_a?(String)
         live = all && all.reject { |_, down| down.any? }.collect(&:first)
         if all && !all.empty? && live.empty?
@@ -327,15 +332,15 @@ module BGP
 
       # Every member of the route the kernel matches for nh, each as
       # [Hop, the DOWN flags it carries], the kernel's own words when it
-      # says there is no route (exit 2, `Network is unreachable`, the same
-      # as route get's, measured on ospflab), or nil when it cannot say. A
+      # refuses the lookup (NO_ROUTE: the route gone, or replaced by a
+      # discard route), or nil when it cannot say. A
       # member flagged dead or linkdown forwards nothing, so it is neither
       # a transport nor an adjacency. With its link down fibmatch still
       # lists it: `["linkdown"]` with ignore_routes_with_linkdown 0, the
       # default, `["dead","linkdown"]` with 1 (measured on ospflab).
       def all_members(nh)
         r = execute([@bin, '-j', 'route', 'get', 'fibmatch', nh])
-        return r.output.strip if !r.ok? && NO_ROUTE.match?(r.output)
+        return r.output.strip if r.status == 2 && NO_ROUTE.match?(r.output)
         return nil unless r.ok?
         route = JSON.parse(r.output).first or return nil
         Array(route['nexthops'] || [route]).collect { |m| [member(nh, m), Array(m['flags']) & DOWN] }

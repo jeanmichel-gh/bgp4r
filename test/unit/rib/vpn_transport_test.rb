@@ -212,6 +212,25 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
     assert_equal('no route to 10.255.0.4: RTNETLINK answers: Network is unreachable', hop.error)
   end
 
+  # Review of 2047404: the route replaced by a discard route between the
+  # two reads. Each is the kernel refusing the lookup, exit 2 (measured on
+  # ospflab, kernel 7.0, iproute2 6.19): unreachable, blackhole, prohibit.
+  def test_a_route_replaced_by_a_discard_route_before_fibmatch_is_unresolved
+    ['No route to host', 'Invalid argument', 'Permission denied'].each do |why|
+      answer = "RTNETLINK answers: #{why}\n"
+      hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [answer, 2] }).resolve('10.255.0.4')
+      assert_equal("no route to 10.255.0.4: RTNETLINK answers: #{why}", hop.error, why)
+    end
+  end
+
+  # An iproute2 that cannot ask, exit 1 with its own message, is no
+  # answer from the kernel: route get's hop stands.
+  def test_an_iproute2_error_from_fibmatch_leaves_route_get_standing
+    error = "Error: any valid prefix is expected rather than \"fibmatch\".\n"
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [error, 1] }).resolve('10.255.0.4')
+    assert_equal([[25001], nil], [hop.labels, hop.error])
+  end
+
   # A labelled answer is checked against fibmatch too, and stands when
   # fibmatch says it is live, or cannot say.
   def test_a_labelled_answer_is_checked_live
