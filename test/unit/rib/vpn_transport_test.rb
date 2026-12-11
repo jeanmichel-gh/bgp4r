@@ -204,6 +204,14 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
     assert_equal([[25009], '10.0.11.2', 'ea', nil], [hop.labels, hop.gateway, hop.dev, hop.error])
   end
 
+  # Review of a4b2bf5: the whole route goes between the two reads, so
+  # fibmatch answers Network is unreachable, exit 2 (measured on
+  # ospflab). That is an answer, not a fibmatch that cannot say.
+  def test_a_route_gone_before_fibmatch_is_unresolved
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [UNREACHABLE, 2] }).resolve('10.255.0.4')
+    assert_equal('no route to 10.255.0.4: RTNETLINK answers: Network is unreachable', hop.error)
+  end
+
   # A labelled answer is checked against fibmatch too, and stands when
   # fibmatch says it is live, or cannot say.
   def test_a_labelled_answer_is_checked_live
