@@ -606,11 +606,38 @@ class LabBgp4rLabTopologyTest < Test::Unit::TestCase
   end
 
   # BIRD is the far end of the chain, and the point of that is that
-  # nothing in its table is its own doing. An export filter other than
-  # none would make an absence there satisfiable by r3 itself.
-  def test_the_bird_node_advertises_nothing
-    assert_match(/^    export none;$/, read('r3/bird.conf'))
+  # nothing a scenario asserts in its table is its own doing. It
+  # advertises its loopback, so the lab forwards to it, and nothing else;
+  # no scenario names that prefix, so an absence there is still never
+  # satisfiable by r3 itself.
+  def test_the_bird_node_advertises_its_loopback_and_nothing_else
+    assert_match(/^    export where net = 10\.255\.1\.3\/32;$/, read('r3/bird.conf'))
     assert_match(/^    import all;$/, read('r3/bird.conf'))
+    scenario_files.each do |f|
+      checks = read("scenarios/#{f}").lines.grep(/expect:|until:|prefix(es)?:/).join
+      assert_not_match(/10\.255\.1\.3\b/, checks, "#{f} checks r3's loopback, which r3 advertises")
+    end
+  end
+
+  # The lab forwards, loopback to loopback (README, "The lab forwards").
+  # With no IGP, each piece is needed: without the rule rtr never looks
+  # its BGP routes up; without a source on the loopback a reply to a link
+  # address has no route back; without r3's static route in the kernel r3
+  # cannot answer rtr, which sends from 10.0.20.1.
+  def test_the_lab_forwards_loopback_to_loopback
+    rtr = clab.dig('topology', 'nodes', 'rtr', 'exec')
+    assert_include rtr, 'ip addr add 10.255.0.1/32 dev lo'
+    assert_include rtr, 'ip rule add lookup 100 pref 1000'
+    { 'r1' => '10.255.1.1', 'r2' => '10.255.1.2' }.each do |n, lo|
+      conf = read("#{n}/frr.conf")
+      assert_match(/^route-map LOOPBACK-SRC permit 10\n set src #{Regexp.escape(lo)}$/, conf, n)
+      assert_match(/^ip protocol bgp route-map LOOPBACK-SRC$/, conf, n)
+      assert_match(/^interface lo\n ip address #{Regexp.escape(lo)}\/32$/, conf, n)
+    end
+    r3 = read('r3/bird.conf')
+    assert_match(/if source = RTS_BGP \|\| source = RTS_STATIC then \{ krt_prefsrc = 10\.255\.1\.3; accept; \}/, r3)
+    assert_match(/ip addr add 10\.255\.1\.3\/32 dev lo/, clab_text)
+    assert_match(/^## Forwarding$/, read('ABOUT.md'))
   end
 
   # ---------------------------------------------------------------- the scenarios

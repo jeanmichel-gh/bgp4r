@@ -31,14 +31,15 @@
 # image carrying bird2 and iproute2 does instead; ospfv2-bird:latest is
 # the same thing under another name.
 #
-# `iproute2` is what the topology's `exec:` lines need and `procps` is
-# for a person in its shell.
+# `iproute2` is what the topology's `exec:` lines need; `procps` and
+# `iputils-ping` are for a person in its shell, since the lab forwards and
+# a ping from r3 is a fair question to ask of it.
 #
 # Built and run by `.github/workflows/capture.yml`, first on 2026-11-03,
 # where it is BIRD 2.0.12.
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bird2 iproute2 procps \
+ && apt-get install -y --no-install-recommends bird2 iproute2 procps iputils-ping \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /run/bird
 # Foreground, logging to stderr (docker logs), control socket where birdc looks.

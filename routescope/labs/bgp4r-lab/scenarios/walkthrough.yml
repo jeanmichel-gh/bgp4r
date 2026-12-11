@@ -54,9 +54,11 @@ steps:
       Open BGP · Peers. Seven sessions, all Established: rtr (bgp4rd, AS
       65000) to inj1, inj2, r1 and g1, and the iBGP mesh of r1, r2 (FRR) and
       r3 (BIRD) in AS 65001. Open BGP · RIB. The injectors start silent, so
-      a lab just started has three prefixes; other scenarios add theirs.
+      a lab just started has four prefixes; other scenarios add theirs.
       10.255.0.0/24 is rtr's own, with AS_PATH 65000 on r1, r2, r3 and g1.
-      10.255.1.1/32 and 10.255.1.2/32 are r1's and r2's.
+      10.255.1.1/32, 10.255.1.2/32 and 10.255.1.3/32 are the loopbacks of
+      r1, r2 and r3. The lab forwards: from rtr's terminal,
+      ping -c 3 10.255.1.3 reaches r3.
     shell:
       - { node: rtr, run: "bgp4r-cli -c 'show bgp summary'" }
       - { node: r1, terminal: cli, run: show bgp ipv4 unicast }

@@ -220,12 +220,33 @@ the four implementations answer it four ways, so comparing one node's
 | `rtr` | `bgp4rd`, through iproute2, from its `fib:` key | table 100 |
 | `r1` | FRR's zebra, `zebra=yes` in its daemons file | main |
 | `r2` | the same | main |
-| `r3` | BIRD's `protocol kernel`, exporting `source = RTS_BGP` | main |
+| `r3` | BIRD's `protocol kernel`, exporting `source = RTS_BGP` and its static route | main |
 | `g1` | nothing | nowhere |
 
 `rtr` is table 100 and not the main table on purpose: a route in the
 main table changes where the container sends its own traffic, which is
 `bgp/rib/ip_route.rb`'s own reason for giving `table:` no default.
+
+**The lab forwards, loopback to loopback** (2026-12-11). Until then it
+did not: nothing looked table 100 up, `rtr` held no address in its own
+10.255.0.0/24, and `r3` advertised nothing, so a ping from `rtr` to `r3`
+left by the management interface. Now:
+
+- `rtr`'s `exec:` adds `ip rule add lookup 100 pref 1000`, ahead of main.
+  Table 100 holds only BGP routes, so management traffic still takes
+  main's default. It also puts 10.255.0.1, its router id, on `lo`.
+- `r1` and `r2` set `src` on the routes zebra installs from BGP
+  (`ip protocol bgp route-map LOOPBACK-SRC`), and `r3` sets
+  `krt_prefsrc`, so each sends from its loopback. With no IGP, `rtr`
+  has no route back to the 10.1 links.
+- `r3` advertises 10.255.1.3/32 and nothing else, and puts its static
+  route to 10.0.20.0/30 in the kernel, so it answers `rtr`, which sends
+  from 10.0.20.1.
+
+Measured on a fork on ospflab, every router to every other's loopback,
+3 pings each: 12 of 12 pairs answered, against 4 of 12 before. `g1`
+writes no kernel table and the injectors hold no hosts, so neither is a
+place to ping.
 
 **`g1` programs nothing, and that is GoBGP rather than this config being
 short of a key.** GoBGP's own `docs/sources/zebra.md` routes FIB

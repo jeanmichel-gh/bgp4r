@@ -17,8 +17,29 @@ It exercises:
 - a withdrawal reaching BIRD at the far end of the chain
 - a standard, an extended and a large community crossing intact
 - a session flap counted, and every speaker done with its work afterwards
+- traffic forwarded from every router's loopback to every other's, by the routes BGP installed
 
 The seven scenarios in `scenarios/` drive these, and each opens by waiting for the sessions. Six check one point each. Run them on a freshly started lab: each expects its prefixes absent at the start, so a second run fails there. The seventh, `walkthrough.yml`, is the teaching walkthrough below; it cleans up after itself and runs again on the same lab. README.md has the addressing, the images and the commands to read each router by hand.
+
+## Forwarding
+
+The lab forwards. Each router has a loopback, and each advertises it in BGP:
+
+| router | loopback |
+|---|---|
+| `rtr` | 10.255.0.1, in its own 10.255.0.0/24 |
+| `r1` | 10.255.1.1 |
+| `r2` | 10.255.1.2 |
+| `r3` | 10.255.1.3 |
+
+From a router's terminal, a ping reaches any other loopback, such as `ping -c 3 10.255.1.3` from `rtr`. Each router programs its kernel differently, and the README's kernel table says how: `rtr`'s bgp4rd writes table 100, which an `ip rule` looks up before the main table; FRR on `r1` and `r2`, and BIRD on `r3`, write the main table and send from their loopbacks.
+
+Three things do not forward, by design:
+
+- `g1` (GoBGP) holds its routes in BGP only and writes no kernel table, so it reaches nothing past its own link. Its image has no `ping`.
+- `inj1` and `inj2` are injectors. A prefix a scenario injects, such as 10.6.0.0/24, is a route with no host behind it, so a ping to it is not answered.
+- There is no IGP. Links are reached from the routers next to them; loopbacks are what to ping across the lab.
+
 
 ## Walkthrough
 
@@ -29,12 +50,12 @@ A teaching walkthrough of `rtr`'s best path and the reason it gives. What it sho
 The lab is already running, and nothing has been injected. You can look at every pane; you cannot change the lab.
 
 1. **The map.** Seven nodes. `inj1` and `inj2` (bgp4r-sim, AS 65010) on one side of `rtr` (bgp4rd, AS 65000). `r1`, `r2` and `r3` (FRR, FRR and BIRD, AS 65001) and `g1` (GoBGP, AS 65002) on the other.
-2. **BGP · Peers**, from the BGP group of the top bar. Seven sessions, all Established: four eBGP from `rtr`, and the iBGP mesh of `r1`, `r2` and `r3`. On the `rtr` to `r1` row, `rtr` received 3 prefixes and sent 1.
-3. **BGP · RIB.** Three prefixes, each held by `rtr`, `r1`, `r2`, `r3` and `g1`. 10.255.0.0/24 is `rtr`'s own. On `r1`, `r2` and `r3` its AS_PATH is 65000 and its next hop 10.0.20.1, `rtr`'s address on the `r1` link. On `g1` the next hop is 10.0.21.1, `rtr`'s address on that link: a next hop is set per session. 10.255.1.1/32 and 10.255.1.2/32 are `r1`'s and `r2`'s. `g1` has them with AS_PATH 65000 65001: `rtr` passes routes from one neighbour to the next.
+2. **BGP · Peers**, from the BGP group of the top bar. Seven sessions, all Established: four eBGP from `rtr`, and the iBGP mesh of `r1`, `r2` and `r3`. On the `rtr` to `r1` row, `rtr` received 4 prefixes and sent 1.
+3. **BGP · RIB.** Four prefixes, each held by `rtr`, `r1`, `r2`, `r3` and `g1`. 10.255.0.0/24 is `rtr`'s own. On `r1`, `r2` and `r3` its AS_PATH is 65000 and its next hop 10.0.20.1, `rtr`'s address on the `r1` link. On `g1` the next hop is 10.0.21.1, `rtr`'s address on that link: a next hop is set per session. 10.255.1.1/32, 10.255.1.2/32 and 10.255.1.3/32 are `r1`'s, `r2`'s and `r3`'s loopbacks. `g1` has them with AS_PATH 65000 65001: `rtr` passes routes from one neighbour to the next.
 4. **Click `rtr`'s cell on 10.255.0.0/24.** Best path opens for `rtr`. It holds two paths. Its own wins: "best path, the only usable path". The other came back from `r1` with AS_PATH 65001 65000, and lost at `as_loop`: "our own AS is in the AS_PATH". bgp4rd gives the reason for every path, winner and losers.
 5. **Click `r1`'s cell on the same prefix.** FRR gives one reason, for the winner only: "First path received". BIRD, on `r3`, gives the paths and the winner, and no reason.
-6. **Back in BGP · Peers, on the `rtr` to `r1` row,** press Out on `rtr`'s end: one route, 10.255.0.0/24. Press Out on `r1`'s end: three routes, `rtr`'s own among them. bgp4rd does not send a route back to the peer it came from; FRR does, and `rtr` drops it on receipt, as step 4 showed.
-7. **Inspect `rtr`**, from its menu on the map. BGP routes has the same three prefixes. BGP FIB has two installed in the kernel's table 100, both through `r1` at 10.0.20.2. Its own prefix is skipped: "originated".
+6. **Back in BGP · Peers, on the `rtr` to `r1` row,** press Out on `rtr`'s end: one route, 10.255.0.0/24. Press Out on `r1`'s end: four routes, `rtr`'s own among them. bgp4rd does not send a route back to the peer it came from; FRR does, and `rtr` drops it on receipt, as step 4 showed.
+7. **Inspect `rtr`**, from its menu on the map. BGP routes has the same four prefixes. BGP FIB has three installed in the kernel's table 100, all through `r1` at 10.0.20.2. Its own prefix is skipped: "originated".
 8. **Events, and the Timeline.** `rtr`'s sessions going from Idle to Established at the start, and End-of-RIB from `r1`.
 
 Every other route in this lab comes from a scenario. An operator runs them; the next part is theirs.
