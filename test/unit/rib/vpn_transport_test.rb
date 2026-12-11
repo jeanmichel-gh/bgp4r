@@ -89,7 +89,8 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
                     php: { '10.255.0.2' => [{ 'via' => '10.0.12.2', 'dev' => 'eth2' }] }).resolve('10.255.0.2')
     assert(hop.ok?)
     assert_equal(['mpls', [], '10.0.12.2', 'eth2'], hop.to_a[0, 4])
-    assert_equal([%w[ip -j route get 10.255.0.2]], @calls, 'the member route get chose was usable')
+    assert_equal([%w[ip -j route get 10.255.0.2], %w[ip -j route get fibmatch 10.255.0.2]], @calls,
+                 'the member route get chose, checked live, with no fibmatch answer')
   end
 
   # The adjacency binds the exception: after an IGP reroute through a P
@@ -166,10 +167,78 @@ class TestBgpRibVpnTransport < Test::Unit::TestCase
     assert_match(/\A#{BGP::Rib::VpnTransport::UNRESOLVED} /, t.resolve('10.255.0.4').error, 'linkdown alone')
   end
 
-  # A route get with a label asks nothing more.
-  def test_a_labelled_answer_needs_no_fibmatch
-    transport({ 'ip -j route get 10.255.0.3' => [ISISD_SR, 0] }).resolve('10.255.0.3')
-    assert_equal([%w[ip -j route get 10.255.0.3]], @calls)
+  # Review of #465 after merge, finding 1, measured on ospflab (kernel
+  # 7.0, iproute2 6.19, ignore_routes_with_linkdown 0): the only route to
+  # the next hop is labelled and its link is down. route get answers it
+  # with empty flags; only fibmatch says linkdown.
+  DOWN_GET = '[{"dst":"10.255.0.4","encap":{"encap_type":"mpls","dst":"25001"},"gateway":"10.0.11.2","dev":"ea",' \
+             '"prefsrc":"10.0.11.1","flags":[],"uid":0,"cache":[]}]'
+  DOWN_FIB = '[{"dst":"10.255.0.4","encap":{"encap_type":"mpls","dst":"25001"},"gateway":"10.0.11.2","dev":"ea",' \
+             '"flags":["linkdown"]}]'
+
+  def test_a_labelled_answer_on_a_down_link_is_unresolved
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [DOWN_FIB, 0] }).resolve('10.255.0.4')
+    assert_equal("#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.4: its IGP next hop 10.0.11.2 dev ea is down " \
+                 '(linkdown)', hop.error)
+  end
+
+  # route get's hop is down and another member is live: the live one.
+  def test_a_down_answer_gives_way_to_a_live_member
+    fib = '[{"dst":"10.255.0.4","flags":[],"nexthops":[{"encap":{"encap_type":"mpls","dst":"25001"},' \
+          '"gateway":"10.0.11.2","dev":"ea","weight":1,"flags":["linkdown"]},{"encap":{"encap_type":"mpls",' \
+          '"dst":"25002"},"gateway":"10.0.12.2","dev":"eb","weight":1,"flags":[]}]}]'
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [fib, 0] }).resolve('10.255.0.4')
+    assert_equal([[25002], '10.0.12.2', 'eb', nil], [hop.labels, hop.gateway, hop.dev, hop.error])
+  end
+
+  # Review of #467: the label goes between route get and fibmatch, the
+  # gateway and device staying as they were. fibmatch is the later read,
+  # so its member's labels decide, not route get's.
+  def test_a_label_withdrawn_before_fibmatch_is_not_used
+    live = '[{"dst":"10.255.0.4","gateway":"10.0.11.2","dev":"ea","flags":[]}]'
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [live, 0] }).resolve('10.255.0.4')
+    assert_equal("#{BGP::Rib::VpnTransport::UNRESOLVED} 10.255.0.4: no transport label, and its IGP next hop " \
+                 '10.0.11.2 dev ea is not the BGP next hop nor a php adjacency (RFC 4364 section 5)', hop.error)
+    relabelled = live.sub('"gateway"', '"encap":{"encap_type":"mpls","dst":"25009"},"gateway"')
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [relabelled, 0] }).resolve('10.255.0.4')
+    assert_equal([[25009], '10.0.11.2', 'ea', nil], [hop.labels, hop.gateway, hop.dev, hop.error])
+  end
+
+  # Review of a4b2bf5: the whole route goes between the two reads, so
+  # fibmatch answers Network is unreachable, exit 2 (measured on
+  # ospflab). That is an answer, not a fibmatch that cannot say.
+  def test_a_route_gone_before_fibmatch_is_unresolved
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [UNREACHABLE, 2] }).resolve('10.255.0.4')
+    assert_equal('no route to 10.255.0.4: RTNETLINK answers: Network is unreachable', hop.error)
+  end
+
+  # Review of 2047404: the route replaced by a discard route between the
+  # two reads. Each is the kernel refusing the lookup, exit 2 (measured on
+  # ospflab, kernel 7.0, iproute2 6.19): unreachable, blackhole, prohibit.
+  def test_a_route_replaced_by_a_discard_route_before_fibmatch_is_unresolved
+    ['No route to host', 'Invalid argument', 'Permission denied'].each do |why|
+      answer = "RTNETLINK answers: #{why}\n"
+      hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [answer, 2] }).resolve('10.255.0.4')
+      assert_equal("no route to 10.255.0.4: RTNETLINK answers: #{why}", hop.error, why)
+    end
+  end
+
+  # An iproute2 that cannot ask, exit 1 with its own message, is no
+  # answer from the kernel: route get's hop stands.
+  def test_an_iproute2_error_from_fibmatch_leaves_route_get_standing
+    error = "Error: any valid prefix is expected rather than \"fibmatch\".\n"
+    hop = transport({ 'ip -j route get 10.255.0.4' => [DOWN_GET, 0], fib('10.255.0.4') => [error, 1] }).resolve('10.255.0.4')
+    assert_equal([[25001], nil], [hop.labels, hop.error])
+  end
+
+  # A labelled answer is checked against fibmatch too, and stands when
+  # fibmatch says it is live, or cannot say.
+  def test_a_labelled_answer_is_checked_live
+    t = transport({ 'ip -j route get 10.255.0.3' => [ISISD_SR, 0], fib('10.255.0.3') => [ISISD_SR, 0] })
+    assert_equal([17003], t.resolve('10.255.0.3').labels)
+    assert_equal([%w[ip -j route get 10.255.0.3], %w[ip -j route get fibmatch 10.255.0.3]], @calls)
+    assert_equal([17003], transport({ 'ip -j route get 10.255.0.3' => [ISISD_SR, 0] }).resolve('10.255.0.3').labels,
+                 'no fibmatch answer')
   end
 
   # A next hop on a connected subnet: no gateway, so it is its own via.

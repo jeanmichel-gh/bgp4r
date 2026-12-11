@@ -121,6 +121,12 @@ module BGP
 
       # The next hop flags of a member that forwards nothing.
       DOWN = %w[dead linkdown].freeze
+      # The kernel refusing a lookup: exit 2 and its own words. No route,
+      # a throw route: Network is unreachable; an unreachable route: No
+      # route to host; blackhole: Invalid argument; prohibit: Permission
+      # denied (kernel 7.0, iproute2 6.19, measured on ospflab). iproute2
+      # failing to ask at all is exit 1 and an `Error:` line of its own.
+      NO_ROUTE = /\ARTNETLINK answers: /
 
       attr_reader :default, :tunnels, :php
 
@@ -273,9 +279,29 @@ module BGP
         return Hop.new('mpls', nil, nil, nil, "no route to #{nh}: #{r.output.strip}") unless r.ok?
         route = JSON.parse(r.output).first or return Hop.new('mpls', nil, nil, nil, "no route to #{nh}")
         picked = member(nh, route)
-        return picked if usable?(nh, picked)
-        members = all_members(nh)
-        members = [picked] if members.nil? || members.empty?
+        # route get answers a hop on a down link with empty flags (kernel
+        # 7.0, ignore_routes_with_linkdown 0, measured); only fibmatch
+        # flags it. So the hop it picks is used only when fibmatch has it
+        # live, or cannot say.
+        all = all_members(nh)
+        # The route gone or made a discard route between the two reads:
+        # the kernel refusing fibmatch is an answer, and the hop route get
+        # gave is stale (review of #467).
+        return Hop.new('mpls', nil, nil, nil, "no route to #{nh}: #{all}") if all.is_a?(String)
+        live = all && all.reject { |_, down| down.any? }.collect(&:first)
+        if all && !all.empty? && live.empty?
+          hops = all.collect { |m, _| "#{m.gateway} dev #{m.dev}" }.uniq
+          flags = all.flat_map(&:last).uniq
+          return Hop.new('mpls', nil, nil, nil,
+                         "#{UNRESOLVED} #{nh}: its IGP next hop#{hops.size > 1 ? 's' : ''} #{hops.join(', ')} " \
+                         "#{hops.size > 1 ? 'are' : 'is'} down (#{flags.join(', ')})")
+        end
+        members = live.nil? || live.empty? ? [picked] : live
+        # fibmatch is the later read, so the live member on route get's
+        # gateway and device is taken with its own labels: a label gone
+        # between the two reads is gone (review of #467).
+        same = members.find { |m| [m.gateway, m.dev] == [picked.gateway, picked.dev] }
+        return same if same && usable?(nh, same)
         found = members.find { |m| m.labels.any? } || members.find { |m| usable?(nh, m) }
         return found if found
         hops = members.collect { |m| "#{m.gateway} dev #{m.dev}" }.uniq
@@ -304,16 +330,20 @@ module BGP
         @php.fetch(nh, []).any? { |a| a['via'] == hop.gateway && a['dev'] == hop.dev }
       end
 
-      # Every live member of the route the kernel matches for nh, or nil
-      # when it cannot say. A member the kernel flags dead or linkdown
-      # forwards nothing, so it is neither a transport nor an adjacency:
-      # with its link down, fibmatch still lists it, flagged
-      # `["dead","linkdown"]` (the review of #465, reproduced on ospflab).
+      # Every member of the route the kernel matches for nh, each as
+      # [Hop, the DOWN flags it carries], the kernel's own words when it
+      # refuses the lookup (NO_ROUTE: the route gone, or replaced by a
+      # discard route), or nil when it cannot say. A
+      # member flagged dead or linkdown forwards nothing, so it is neither
+      # a transport nor an adjacency. With its link down fibmatch still
+      # lists it: `["linkdown"]` with ignore_routes_with_linkdown 0, the
+      # default, `["dead","linkdown"]` with 1 (measured on ospflab).
       def all_members(nh)
         r = execute([@bin, '-j', 'route', 'get', 'fibmatch', nh])
+        return r.output.strip if r.status == 2 && NO_ROUTE.match?(r.output)
         return nil unless r.ok?
         route = JSON.parse(r.output).first or return nil
-        Array(route['nexthops'] || [route]).reject { |m| (Array(m['flags']) & DOWN).any? }.collect { |m| member(nh, m) }
+        Array(route['nexthops'] || [route]).collect { |m| [member(nh, m), Array(m['flags']) & DOWN] }
       rescue JSON::ParserError
         nil
       end
