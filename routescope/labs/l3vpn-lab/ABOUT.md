@@ -26,6 +26,13 @@ ce1a and ce2a are CEs running bgp4rd in AS 65101 by eBGP inside VRF A. Each PE r
 
 `scenarios/gate.yml` checks the pings, the labels and the failover, and the VPN routes on the way: in p1-bgp's VPN table, and in each PE's VRF A with the far PE's transport label, through the failover too. README.md has the addresses, the images, and the tcpdump and vtysh commands to read the labels on the wire. `scenarios/walkthrough.yml` is the teaching walkthrough below.
 
+## Forwarding
+
+Two kinds of traffic, kept apart, which is what a VPN is for:
+
+- **The provider core.** From `pe1`, `p1`, `p2` and `pe2`, `ping` reaches the other three loopbacks, 10.255.0.1 to .4. `pe1` and `p1` send from their loopbacks (`source:` in their `isisd.yml`), since isis4r advertises loopbacks and no link subnet. `pe1-bgp` and `p1-bgp` share their router's network, so they reach the same.
+- **The customers.** `ce1a` reaches `ce2a`, 192.168.2.2, through VRF A, and `ce1b` reaches `ce2b` through VRF B. A CE reaches no provider loopback, and the provider reaches no CE: their addresses are only in the VRFs.
+
 ## Walkthrough
 
 A teaching walkthrough of a Ruby PE against an FRR PE: VRFs, the VPN table and the labels. What it shows was read from the lab on ospflab, 2026-12-09. FRR's VPN labels come from its label manager and change from one start to the next (18 for A and 19 for B on that start), so the steps say "FRR's label". bgp4rd's, 24000 and 24001, are set in its configuration.
