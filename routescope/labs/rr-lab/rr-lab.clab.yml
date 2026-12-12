@@ -145,7 +145,6 @@ topology:
       image: bgp4r-bird:latest
       labels:
         routescope.kind: bird
-        routescope.build: Dockerfile.bird
         routescope.protocols: bgp
       binds:
         - c2:/etc/bird
@@ -159,7 +158,6 @@ topology:
       image: bgp4r-gobgp:latest
       labels:
         routescope.kind: gobgp
-        routescope.build: Dockerfile.gobgp
         routescope.protocols: bgp
       binds:
         - c3:/etc/gobgp

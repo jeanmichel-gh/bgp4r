@@ -114,18 +114,19 @@ scenarios replay the same octets.
 
 The same four images as `../bgp4r-lab`, built the same way.
 `bgp4r-lab:latest` comes from a bgp4r checkout, on any branch, built
-before the lab starts. routescope builds the BIRD and GoBGP images when
-it starts the lab and they are missing, from the `routescope.build`
-label on their nodes. The two Dockerfiles here are copies of that
-lab's, held to the same instructions by the topology test. By hand,
-from a bgp4r checkout:
+before the lab starts. The BIRD and GoBGP images have one recipe each,
+in `../bgp4r-lab`: this lab names them and builds neither, so the two
+labs cannot run different images under one tag. routescope builds them
+from bgp4r-lab's folder when this lab starts and they are missing (its
+`shared_images.yml`), and a host with the images starts this lab with
+no other folder. By hand, from a bgp4r checkout:
 
 ```
 docker build --target lab-node --build-context bfd4r=../bfd4r -t bgp4r-lab:latest .
-docker build -f routescope/labs/rr-lab/Dockerfile.bird \
-             -t bgp4r-bird:latest routescope/labs/rr-lab
-docker build -f routescope/labs/rr-lab/Dockerfile.gobgp \
-             -t bgp4r-gobgp:latest routescope/labs/rr-lab
+docker build -f routescope/labs/bgp4r-lab/Dockerfile.bird \
+             -t bgp4r-bird:latest routescope/labs/bgp4r-lab
+docker build -f routescope/labs/bgp4r-lab/Dockerfile.gobgp \
+             -t bgp4r-gobgp:latest routescope/labs/bgp4r-lab
 docker pull quay.io/frrouting/frr:10.2.1
 ```
 

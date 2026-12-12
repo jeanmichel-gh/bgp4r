@@ -146,34 +146,28 @@ class LabRrLabTopologyTest < Test::Unit::TestCase
     end
   end
 
-  # routescope builds a missing local image from the lab's own folder, so
-  # every local image but bgp4r-lab:latest names a Dockerfile here.
-  # bgp4r-lab:latest is the root Dockerfile's `lab-node` stage, built
-  # from a checkout. The two here are copies of bgp4r-lab's and must stay
-  # the same instructions, or the two labs build different nodes under
-  # one tag. Comments may differ; the copy header says where the reasons
-  # are.
-  def test_every_local_image_but_bgp4rs_names_a_dockerfile_that_matches_bgp4r_lab
+  # Each local image has one recipe. bgp4r-lab:latest is the root
+  # Dockerfile's `lab-node` stage, built from a checkout. The BIRD and
+  # GoBGP images are bgp4r-lab's, which builds them: this lab names them
+  # with no recipe or label of its own, so the two labs cannot build
+  # different images under one tag (routescope's shared_images.yml, the
+  # owner's review of routescope #558). Before, this lab held copies,
+  # held alike by comparing their text.
+  def test_every_local_image_is_built_by_one_lab_and_not_this_one
     nodes.each do |name, n|
       image = n['image'].to_s
       build = (n['labels'] || {})['routescope.build']
-      if image.start_with?('quay.io/')
-        assert_nil build, "#{name}: #{image} is pulled and needs no build"
-        next
-      end
-      if image == 'bgp4r-lab:latest'
-        assert_nil build, "#{name}: bgp4r-lab:latest is built from a checkout, not by the lab"
-        next
-      end
-      assert build, "#{name}: #{image} is local and has no routescope.build label"
-      assert File.file?(File.join(DIR, build)), "#{name}: #{build} is not in #{DIR}"
+      next if image.start_with?('quay.io/')
+
+      assert_nil build, "#{name}: #{image} is built elsewhere, not by this lab"
+      next if image == 'bgp4r-lab:latest'
+
+      assert_include %w[bgp4r-bird:latest bgp4r-gobgp:latest], image, name
+      recipe = { 'bgp4r-bird:latest' => 'Dockerfile.bird', 'bgp4r-gobgp:latest' => 'Dockerfile.gobgp' }.fetch(image)
+      assert File.file?(File.join(SIBLING, recipe)), "#{name}: bgp4r-lab has no #{recipe}"
     end
-    assert_false File.exist?(File.join(DIR, 'Dockerfile.node')), 'one recipe for bgp4r-lab:latest: the root Dockerfile'
-    instructions = ->(text) { text.lines.reject { |l| l =~ /\A\s*(#|\z)/ } }
-    %w[Dockerfile.bird Dockerfile.gobgp].each do |f|
-      assert_equal instructions.(read(f, SIBLING)), instructions.(read(f)),
-                   "#{f} here and in bgp4r-lab build different images"
-      assert_match(/^# A copy of \.\.\/bgp4r-lab\/#{Regexp.escape(f)}/, read(f))
+    %w[Dockerfile.node Dockerfile.bird Dockerfile.gobgp].each do |f|
+      assert_false File.exist?(File.join(DIR, f)), "#{f}: no recipe here"
     end
   end
 

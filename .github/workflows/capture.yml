@@ -67,10 +67,11 @@ jobs:
         run: |
           bash -c "$(curl -sL https://get.containerlab.dev)"
           docker pull -q quay.io/frrouting/frr:10.2.1
-          lab/bases.sh Dockerfile routescope/labs/rr-lab/Dockerfile.bird routescope/labs/rr-lab/Dockerfile.gobgp
+          lab/bases.sh Dockerfile routescope/labs/bgp4r-lab/Dockerfile.bird routescope/labs/bgp4r-lab/Dockerfile.gobgp
           docker build -q --target lab-node --build-context bfd4r=../bfd4r -t bgp4r-lab:latest .
-          docker build -q -f routescope/labs/rr-lab/Dockerfile.bird -t bgp4r-bird:latest routescope/labs/rr-lab
-          docker build -q -f routescope/labs/rr-lab/Dockerfile.gobgp -t bgp4r-gobgp:latest routescope/labs/rr-lab
+          # rr-lab's BIRD and GoBGP images have their one recipe in bgp4r-lab.
+          docker build -q -f routescope/labs/bgp4r-lab/Dockerfile.bird -t bgp4r-bird:latest routescope/labs/bgp4r-lab
+          docker build -q -f routescope/labs/bgp4r-lab/Dockerfile.gobgp -t bgp4r-gobgp:latest routescope/labs/bgp4r-lab
       - name: rr-lab up
         run: sudo containerlab deploy -t routescope/labs/rr-lab/rr-lab.clab.yml
       - name: capture
