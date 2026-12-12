@@ -619,6 +619,20 @@ class LabBgp4rLabTopologyTest < Test::Unit::TestCase
     end
   end
 
+  # A link taken down and up from routescope brings r3's sessions back
+  # within seconds (ABOUT.md, "Taking a link down"). BIRD's default error
+  # wait, 60 to 300 s, kept the session down about 50 s after the link
+  # was up, and the link looked as if it had not come back.
+  def test_bird_comes_back_within_seconds_of_a_link
+    conf = read('r3/bird.conf')
+    template = conf[/^template bgp as65001 \{.*?^\}/m]
+    refute_nil template, 'r3 has no as65001 template'
+    wait = template[/^  error wait time (\d+),(\d+);$/]
+    refute_nil wait, "r3's template keeps BIRD's default error wait, 60 to 300 s"
+    assert_operator Regexp.last_match(2).to_i, :<=, 5
+    assert_equal 2, conf.scan(/^protocol bgp \w+ from as65001 /).size
+  end
+
   # capture.sh adds a route of r3's own for one run by rewriting r3's
   # export line. It names that line whole, so the line it names must be
   # the one bird.conf has: when they drifted apart, the rewrite did
