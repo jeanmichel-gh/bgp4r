@@ -40,6 +40,14 @@ Three things do not forward, by design:
 - `inj1` and `inj2` are injectors. A prefix a scenario injects, such as 10.6.0.0/24, is a route with no host behind it, so a ping to it is not answered.
 - There is no IGP. Links are reached from the routers next to them; loopbacks are what to ping across the lab.
 
+## Taking a link down
+
+Take `r1`'s eth3 down from the map, and the two ends see it differently. BIRD on `r3` watches the link: its session to `r1` drops at once. FRR on `r1` does not, for an iBGP session: it keeps the session, and `r3`'s loopback, until its hold timer runs out, 30 s, then withdraws 10.255.1.3/32 toward `rtr`. Meanwhile `r1` sends what it has for 10.255.1.3 out of eth0, the management network, along its default route, since nothing else reaches it: this lab has no IGP.
+
+Bring the link back up, and the session is Established again 3 to 4 s later, and 10.255.1.3/32 is advertised again. Measured on 2026-12-12: 3.0 to 3.5 s, twice on `r1`'s eth3 and once on `r2`'s eth2.
+
+Those seconds are set in `r3/bird.conf`, with `error wait time 1,5`. BIRD's default holds a peer in Idle for 60 s after an error, and longer when errors repeat: a guard against a flapping peer, which a lab whose links are taken down on purpose does not want. With the default, the session stayed down about 50 s after the link came back.
+
 
 ## Walkthrough
 
