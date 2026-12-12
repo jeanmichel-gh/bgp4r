@@ -5,6 +5,7 @@ level: 2
 metric_style: wide
 minimum_lsp_interval: 1
 forwarding: true
+source: 10.255.0.2            # sent from the loopback, so a ping comes back (isis docs/isisd.md)
 segment_routing:
   srgb: [{ start: 17000, size: 8000 }]
   srlb: { start: 15000, size: 1000 }
