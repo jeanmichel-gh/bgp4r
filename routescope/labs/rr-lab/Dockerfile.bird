@@ -25,7 +25,7 @@
 
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bird2 iproute2 procps \
+ && apt-get install -y --no-install-recommends bird2 iproute2 procps iputils-ping \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /run/bird
 # Foreground, logging to stderr (docker logs), control socket where birdc looks.

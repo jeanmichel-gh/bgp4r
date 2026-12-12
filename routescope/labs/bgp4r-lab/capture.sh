@@ -83,12 +83,17 @@ cfg r1 'router bgp 65001' 'address-family ipv4 unicast' 'neighbor 10.0.20.1 soft
   'neighbor 10.1.12.2 send-community all' 'neighbor 10.1.13.2 send-community all'
 vt r1 'clear bgp 10.0.20.1 soft in' >/dev/null
 cfg r2 'ip route 172.16.9.0/24 blackhole' 'router bgp 65001' 'address-family ipv4 unicast' 'network 172.16.9.0/24'
-# r3 advertises nothing of its own in the lab's file; for this run it
-# originates 172.16.9.0/24 too.
+# r3 advertises only its loopback in the lab's file; for this run it
+# originates 172.16.9.0/24 too. The export line is matched whole, and the
+# run stops if it is not there: a changed bird.conf must not leave r1
+# with one path and a capture that looks fine.
 ex r3 sh -c 'cat >> /etc/bird/bird.conf <<EOF
 protocol static capture { ipv4; route 172.16.9.0/24 blackhole; }
 EOF
-sed -i "s/export none;/export where proto = \"capture\";/" /etc/bird/bird.conf'
+sed -i "s|export where net = 10.255.1.3/32;|export where net = 10.255.1.3/32 \|\| proto = \"capture\";|" /etc/bird/bird.conf'
+ex r3 grep -qF 'export where net = 10.255.1.3/32 || proto = "capture";' /etc/bird/bird.conf || {
+  echo "r3's export override was not applied: bird.conf has no line to change"
+  ex r3 grep -n export /etc/bird/bird.conf; exit 1; }
 ex r3 birdc configure
 # Wait for what was set up to arrive, and stop if it does not.
 two_paths() { vt r1 'show bgp ipv4 unicast 172.16.9.0/24 json' | ruby -rjson -e 'exit(Array((JSON.parse(STDIN.read) rescue {})["paths"]).size == 2 ? 0 : 1)'; }

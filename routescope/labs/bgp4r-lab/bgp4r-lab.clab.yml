@@ -160,6 +160,13 @@ topology:
         - ip addr add 10.0.11.2/30 dev eth2
         - ip addr add 10.0.20.1/30 dev eth3
         - ip addr add 10.0.21.1/30 dev eth4
+        # **The lab forwards.** bgp4rd writes its routes to table 100, not
+        # main (the README says why), so a rule sends lookups there first.
+        # Table 100 holds only BGP routes; management stays on main's
+        # default. 10.255.0.1 is an address in rtr's own 10.255.0.0/24,
+        # so a ping to that prefix has someone to answer it.
+        - ip addr add 10.255.0.1/32 dev lo
+        - ip rule add lookup 100 pref 1000
 
     # AS 65001, the iBGP full mesh. r1 is the only one with a session
     # outside the AS, so it is where a route from rtr enters and from
