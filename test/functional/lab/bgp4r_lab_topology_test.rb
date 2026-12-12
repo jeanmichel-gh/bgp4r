@@ -619,6 +619,16 @@ class LabBgp4rLabTopologyTest < Test::Unit::TestCase
     end
   end
 
+  # capture.sh adds a route of r3's own for one run by rewriting r3's
+  # export line. It names that line whole, so the line it names must be
+  # the one bird.conf has: when they drifted apart, the rewrite did
+  # nothing and r1 saw one path in CI.
+  def test_the_capture_override_names_r3s_export_line
+    line = read('r3/bird.conf')[/^    (export where .*;)$/, 1]
+    refute_nil line, 'r3 has no export where line'
+    assert_include read('capture.sh'), "s|#{line}|"
+  end
+
   # The lab forwards, loopback to loopback (README, "The lab forwards").
   # With no IGP, each piece is needed: without the rule rtr never looks
   # its BGP routes up; without a source on the loopback a reply to a link
