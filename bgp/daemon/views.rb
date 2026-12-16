@@ -468,6 +468,15 @@ module BGP
           # a unicast speaker's rows read as they always have.
           # routescope's l3vpn-views spec, pull request 1.
           row = row.merge(:vrf => peer.vrf) if peer.vrf
+          # The session's own address, what the kernel bound its TCP
+          # socket to, present only while there is a socket: no session,
+          # or one ended, has no local end, and a row reads as it always
+          # has. FRR gives the same as `hostLocal` in `show bgp neighbors
+          # json`. Its reader is routescope's docs/design/device-topology.md,
+          # pull request 2, which puts a session on the port that holds
+          # this address, in the row's `vrf` when it has one.
+          local = local_address(peer)
+          row = row.merge(:local_address => local) if local
           fams = families(peer, row)
           row = row.merge(:families => fams) if fams
           # Whether this peer is a client of ours, RFC 4456 section 6,
@@ -688,6 +697,24 @@ module BGP
           :last_error   => d['last_error'],
           :updates      => d['updates_received'],
           :capabilities => d['peer_capabilities'] }
+      end
+
+      # The local IP address of the peer's session socket, or nil when
+      # there is no open one. The socket is reached the way bgp/daemon/bmp.rb
+      # reaches it for a Peer Up, through the Neighbor. A CE's socket is
+      # bound to its VRF device, so the kernel answers the address in that
+      # VRF. An IPv6 listener's IPv4 peer arrives as ::ffff:a.b.c.d, which
+      # is answered as a.b.c.d, the address the port holds. A session that
+      # ended leaves its closed socket in the Neighbor, and reading a
+      # closed one raises IOError, which is the rescue: no socket.
+      def local_address(peer)
+        s = peer.neighbor && peer.neighbor.socket
+        return nil unless s
+        a = s.local_address
+        return nil unless a.ip?
+        (a.ipv6? && a.ipv6_v4mapped? ? a.ipv6_to_ipv4 : a).ip_address
+      rescue IOError, SystemCallError
+        nil
       end
 
       # What is left to do for one session, which is what a console

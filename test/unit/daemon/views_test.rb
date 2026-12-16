@@ -516,6 +516,85 @@ class BGP_Daemon_Views_Test < Test::Unit::TestCase
                   { :family => 'vpn-ipv6', :received => 0, :sent => 0 }], row[:families])
   end
 
+  # --- local_address: routescope's device-topology spec, pull request 2 -
+
+  # A connected pair on the loopback, so the address is the kernel's own
+  # answer and not one a test wrote: dials `addr` on a listener bound to
+  # `listen`, and answers the accepted end, whose local address is `addr`,
+  # as the peer's session socket, then the dialling end to close after.
+  def socket_pair(addr, listen = addr)
+    server = TCPServer.new(listen, 0)
+    dialed = TCPSocket.new(addr, server.addr[1])
+    accepted = server.accept
+    server.close
+    [accepted, dialed]
+  end
+
+  # A Neighbor holding a session socket, as Neighbor#start_session leaves
+  # one, with no IO threads: what peer_rows reads of one is its socket,
+  # its state and its queues.
+  def with_socket(peer, sock)
+    n = BGP::Neighbor.new(:my_as => 65_000, :id => '10.0.0.1', :remote_addr => peer.address)
+    n.instance_variable_set(:@socket, sock)
+    peer.instance_variable_set(:@neighbor, n)
+  end
+
+  def test_a_session_row_carries_its_sockets_local_address
+    s = speaker
+    ours, theirs = socket_pair('127.0.0.3')
+    with_socket(s.peers.first, ours)
+    rows = views(s).peers.to_h { |r| [r[:address], r] }
+    assert_equal('127.0.0.3', rows['10.0.0.2'][:local_address])
+    assert_equal(ours.local_address.ip_address, rows['10.0.0.2'][:local_address])
+    assert_equal(false, rows['10.0.0.3'].key?(:local_address), 'no session, so no socket')
+  ensure
+    [ours, theirs].compact.each(&:close)
+  end
+
+  # A session that ended keeps its closed socket in the Neighbor, and a
+  # closed socket has no local end.
+  def test_a_closed_socket_has_no_local_address
+    s = speaker
+    ours, theirs = socket_pair('127.0.0.1')
+    with_socket(s.peers.first, ours)
+    ours.close
+    assert(views(s).peers.none? { |r| r.key?(:local_address) })
+  ensure
+    theirs&.close
+  end
+
+  # A CE's row answers its socket's address beside its VRF. The socket
+  # here is on the loopback, since binding one to a VRF device needs
+  # privilege; the kernel answers the VRF's address for a bound one, which
+  # the pull request measured in a namespace.
+  def test_a_ce_row_carries_its_local_address_beside_its_vrf
+    ce = { 'address' => '192.168.1.2', 'as' => 65_101, 'vrf' => 'A' }
+    s = speaker('neighbors' => [ce, NEIGHBORS.last], 'vrfs' => VRF_A)
+    ours, theirs = socket_pair('127.0.0.4')
+    with_socket(s.peers.first, ours)
+    row = views(s).peers.find { |r| r[:address] == '192.168.1.2' }
+    assert_equal('A', row[:vrf])
+    assert_equal('127.0.0.4', row[:local_address])
+  ensure
+    [ours, theirs].compact.each(&:close)
+  end
+
+  # An IPv6 listener's IPv4 peer: the kernel answers ::ffff:127.0.0.1 and
+  # the row says 127.0.0.1, which is the address the port holds.
+  def test_an_ipv4_mapped_address_is_answered_as_ipv4
+    begin
+      ours, theirs = socket_pair('127.0.0.1', '::')
+    rescue SystemCallError => e
+      omit("no IPv6 listener here: #{e.message}")
+    end
+    assert_equal('::ffff:127.0.0.1', ours.local_address.ip_address)
+    s = speaker
+    with_socket(s.peers.first, ours)
+    assert_equal('127.0.0.1', views(s).peers.first[:local_address])
+  ensure
+    [ours, theirs].compact.each(&:close)
+  end
+
   private
 
   def pa

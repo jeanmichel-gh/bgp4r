@@ -2028,6 +2028,15 @@ by default. Both are false and null otherwise. A peer row gains
 `route_reflector: true` and no client list that is every internal
 peer, which is the single cluster case of section 6.
 
+**A session with a socket says its own address**: its row gains
+`local_address`, the local IP address of the session's TCP socket,
+`"10.0.10.2"`, which is FRR's `hostLocal`. A CE's socket is bound to
+its VRF device, so the address is the one in the row's `vrf`. An IPv4
+peer on an IPv6 listener reads as the IPv4 address, not
+`::ffff:10.0.10.2`. A row with no session, or one that ended, has no
+such key. routescope's `docs/design/device-topology.md` reads it to put
+the session on the port that holds the address.
+
 **A neighbor with `bfd: true` says how its BFD session is**: its row
 gains `bfd`, `up`, `down`, `init` or `admin_down` as bfdd4r last told
 it, or `unknown` before it has told one and while bfdd4r is away. Other

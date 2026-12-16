@@ -606,6 +606,36 @@ class BGP_Daemon_Functional_Test < Test::Unit::TestCase
     end
   end
 
+  # **`show.peers` names the session's own address**, what the kernel
+  # bound our TCP socket to, as FRR's `hostLocal` does, and only while
+  # there is a socket. The dial binds 127.0.0.6, so the answer is the
+  # socket's and not the configured `listen_address`, 127.0.0.1.
+  # routescope's docs/design/device-topology.md, pull request 2, reads it.
+  def test_show_peers_names_the_sessions_local_address
+    peer = Catcher.new(:my_as => 65_001, :remote_addr => '127.0.0.6', :id => '10.0.0.9')
+    server = TCPServer.new('127.0.0.5', PORT + 11)
+    begin
+      ours = @server.speaker.peer('127.0.0.9')
+      assert_equal(false, routescope_client('show.peers')['result'].first.key?('local_address'),
+                   'no session, so no socket')
+      client = TCPSocket.new('127.0.0.5', PORT + 11, '127.0.0.6')
+      accepted = server.accept
+      Thread.new { peer.start(:session => accepted, :timeout => 10) }
+      ours.instance_variable_set(:@neighbor, neighbor_on(client))
+      assert_equal(true, wait_until { ours.neighbor.is_established? }, 'the session came up')
+      row = routescope_client('show.peers')['result'].first
+      assert_equal('established', row['state'])
+      assert_equal('127.0.0.6', row['local_address'])
+      ours.neighbor.stop
+      assert_equal(false, routescope_client('show.peers')['result'].first.key?('local_address'),
+                   'a session that ended has no local end')
+    ensure
+      ours.instance_variable_get(:@neighbor)&.close
+      peer.close
+      server.close
+    end
+  end
+
   # **`peer.clear` and `peer.stop` send a Cease before the session
   # closes**, as a router does for `clear bgp` and `neighbor shutdown`.
   # RFC 4486 section 4: Administrative Reset, subcode 4, for a reset, and
