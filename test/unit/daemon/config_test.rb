@@ -94,6 +94,26 @@ class BGP_Daemon_Config_Test < Test::Unit::TestCase
     assert_equal(two, C.apply(one, C.compare(one, two)))
   end
 
+  # RPKI's caches and BMP's stations are lists of mappings, as in
+  # rpki-lab's and bmp-lab's r1. Before they were ordinal lists, a
+  # configuration with either did not render: link_state.unreachable,
+  # every config. edit, show.configuration as set lines and a SIGHUP
+  # reload raised on it.
+  def test_rpki_caches_and_bmp_stations_read_back_as_lists
+    both = { 'as' => 65_000,
+             'rpki' => { 'caches' => [{ 'address' => '10.0.15.2', 'port' => 323, 'preference' => 1, 'retry' => 2 },
+                                      { 'address' => '10.0.15.3', 'port' => 8282 }],
+                         'invalid' => 'accept' },
+             'bmp' => { 'stations' => [{ 'address' => '10.0.16.2', 'port' => 5000, 'retry' => 2 }],
+                        'monitor' => %w[pre_policy post_policy loc_rib], 'sys_name' => 'r1' } }
+    assert_include(C.to_set(both), 'set rpki caches 1 address 10.0.15.3')
+    assert_equal(both, C.from_set(C.to_set(both)))
+    one = Marshal.load(Marshal.dump(both))
+    one['rpki']['caches'].pop
+    assert_equal(['delete rpki caches 1'], C.compare(both, one))
+    assert_equal(one, C.apply(both, C.compare(both, one)))
+  end
+
   def test_nothing_changed_compares_as_nothing
     assert_equal([], C.compare(config, C.from_set(C.to_set(config))))
     assert_equal([], C.changed_paths(config, config))

@@ -168,8 +168,10 @@ module BGP
       # the key is the ordinal. See the grammar above for what that costs.
       # A neighbor's `tcp_ao` `keys` is one too, and there the order is
       # the meaning: the first key is the one a session signs with
-      # (bgp/daemon/tcp_auth.rb).
-      ORDINAL_LISTS = %w[announce originate unreachability keys].freeze
+      # (bgp/daemon/tcp_auth.rb). RPKI's `caches` and BMP's `stations`
+      # are two more, since a cache or a station is an address and a
+      # port, and two of either may share an address.
+      ORDINAL_LISTS = %w[announce originate unreachability keys caches stations].freeze
 
       # A list whose elements are a name and its arguments.
       ARGUMENT_LISTS = %w[capabilities].freeze
