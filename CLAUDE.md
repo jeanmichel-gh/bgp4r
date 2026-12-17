@@ -1957,19 +1957,31 @@ privilege, no router, no Docker. 1.6 seconds:
 ```
 ruby -I. test/functional/daemon_test.rb
 ```
-**What routescope reads from bgp4rd** is held by its own test: two
-bgp4rd on loopback, so every answer has rows, ask each method in
-`RoutescopeVocabulary::BGP4RD` through the socket, and every key path
-routescope reads must be there. An array that is empty where a path goes
-through it fails, so the forwarding table has a fake backend that refuses
-one prefix. A key renamed in `bgp/daemon/views.rb` fails it. Refresh the
-copy from routescope (`rake vocabulary`, its "bgp4rd" section), never by
-hand. Under a second, measured 2026-11-14:
+**What routescope reads from bgp4rd** is held by its own test: ask
+each method in `RoutescopeVocabulary::BGP4RD` through the socket, and
+every key path routescope reads must be in some answer. The router under
+test, `r1`, is set up so every table has rows: a second bgp4rd with TCP
+MD5, GTSM, graceful restart and End-of-RIB; a library peer, an iBGP PE
+behind a reflector, that sends VPN, EVPN and SRv6 routes; a VRF, three
+MAC-VRFs (VXLAN, MPLS, SRv6) behind a fake vtep4rd, an SRv6 locator, an
+RPKI cache and a BMP station, all in the process; and a fake `ip` that
+holds the VRF devices. A key is there when any row has it, as ospfv2's
+copy of this test reads it, since rows differ by kind. An array that is
+empty where a path goes through it gives no key, so it fails. A key
+renamed in `bgp/daemon/views.rb` fails it. The keys it cannot make
+answer here (a CE's `vrf`, which needs a VRF device, and a route kept
+stale by GR or LLGR) are in `NOT_ANSWERED_HERE`, each with the test that
+holds it, and the list is held exact. A key being there does not say
+its value is right, so `local_address`, which the map places a session
+by, is also checked for value: this end's address, on the side that
+dialled and the side that accepted. Refresh the copy from routescope
+(`rake vocabulary`, its "bgp4rd" section), never by hand. 1.3 to 4.6
+seconds of wall time over fourteen runs, measured 2026-12-17:
 ```
 ruby -I. test/functional/routescope_api_test.rb
 ```
-It is also where the `config.` methods are asserted as a **JSON round
-trip**, which is the half a unit test cannot reach: `config.changed` is
+`daemon_test.rb` is also where the `config.` methods are asserted as a
+**JSON round trip**, which is the half a unit test cannot reach: `config.changed` is
 a bare boolean and `config.compare` a bare Array, and a Symbol or a Hash
 in either place is a wrong answer in a console rather than a missing
 one. And it holds **the only test that can say a bounce bounces
