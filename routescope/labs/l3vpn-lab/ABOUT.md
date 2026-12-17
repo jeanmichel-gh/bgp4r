@@ -41,7 +41,7 @@ A teaching walkthrough of a Ruby PE against an FRR PE: VRFs, the VPN table and t
 
 The lab is running. You can look at every pane; you cannot change the lab.
 
-1. **The map.** The CEs at the edges, `pe1` and `pe2` next, `p1` and `p2` in the middle. Each PE to CE link has a band in its VRF's colour, named in the legend at the bottom left. Pick VRF A there: `ce1b` and `ce2b`, VRF B's CEs, dim.
+1. **The map.** The CEs at the edges, `pe1` and `pe2` next, `p1` and `p2` in the middle. Each PE to CE link has a band in its VRF's colour, named in the legend at the bottom left. Pick VRF A there: `ce1b` and `ce2b`, VRF B's CEs, dim. routescope draws `pe1` with `pe1-bgp`, and `p1` with `p1-bgp`, as one box each (`map_grouping: namespace` in `lab.yml`).
 2. **Inspect `pe1`, IS-IS routes.** `pe2`'s loopback, 10.255.0.3/32, is at metric 30 through `p1` on eth1, out label 17003: `p1`'s SRGB, 17000, plus `pe2`'s SID index, 3. Inspect `p1`, MPLS labels: 17003 is `php` toward `pe2`, so `pe2` receives the packet without it.
 3. **BGP · Peers**, from the BGP group of the top bar. `pe1-bgp` (bgp4rd, in `pe1`'s namespace) and `pe2` (FRR) each peer with `p1-bgp` (bgp4rd, in `p1`'s namespace), the route reflector, from their loopbacks. They do not peer with each other. `pe1-bgp` to `ce1a` and `pe2` to `ce2a` are eBGP sessions inside VRF A.
 4. **Inspect `pe1-bgp`, VRFs.** A: table 100, RD 65000:1, Route Target 65000:100, on eth3. B: table 200, RD 65000:2, Route Target 65000:200, on eth4. `pe2`'s VRFs have the same RDs and Route Targets.
