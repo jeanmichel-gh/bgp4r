@@ -29,13 +29,12 @@ require 'bgp/daemon'
 require 'test/helpers/fake_isisd'
 require 'test/functional/lab/routescope_vocabulary'
 
-# bgp4rd's API holds what routescope reads from it:
-# RoutescopeVocabulary::BGP4RD, copied from routescope's `rake
-# vocabulary` (routescope docs/design/api-contract.md, part 3). So a
-# change here that removes or renames a key routescope reads fails this
-# test, before it merges, rather than a routescope panel after.
+# RoutescopeVocabulary::BGP4RD records paths read by routescope across
+# its test fixtures (`rake vocabulary`, docs/design/api-contract.md).
+# The same field can be required in one response and absent in another,
+# depending on the session, route family, or enabled features.
 #
-# Two bgp4rd on loopback, so every answer has rows: `r1` is the router
+# Two bgp4rd on loopback exercise the populated core views. `r1` is the router
 # under test, a BGP-LS Producer over a fake isisd, with a Loc-RIB, an
 # Adj-RIB-Out and a forwarding table; `r2` sends it routes and collects
 # its BGP-LS. The forwarding table has a fake backend that refuses one
@@ -150,32 +149,89 @@ class BGP_Routescope_Api_Functional_Test < Test::Unit::TestCase
 
   def split(path) = path.split('.').flat_map { |p| p.end_with?('[]') ? [p.chomp('[]'), '[]'].reject(&:empty?) : [p] }
 
-  # Every read routescope makes answers, and every key it reads is there.
-  #
-  # routescope reads show.link_state in two shapes, a page ({rows: [...]})
-  # and a bare array, from before bgp4rd paged it. Its copy lists the keys
-  # of both, so the paths of the shape this bgp4rd answers are the ones
-  # checked, and they must all be there.
-  def test_every_read_routescope_makes_answers_with_the_keys_it_reads
-    reads = RoutescopeVocabulary::BGP4RD.select { |m, _| m.start_with?('show.') }
-    assert_equal(%w[show.adj_in show.adj_out show.fib show.link_state show.peers show.rib show.routes show.status],
-                 reads.keys.sort)
-    reads.each do |method, paths|
-      answer = call(method, PARAMS.fetch(method, {}))
-      shape = answer.is_a?(Array) ? paths.select { |p| p.start_with?('[]') } : paths.reject { |p| p.start_with?('[]') }
-      assert(!shape.empty?, "#{method}: routescope reads none of the keys of the #{answer.class} it answers")
-      shape.each { |p| assert_equal([], misses(answer, split(p)), "#{method} #{p}") }
+  # These views are empty on a unicast/BGP-LS speaker. The VPN and EVPN
+  # daemon suites exercise their populated service and forwarding rows.
+  EMPTY_PAGES = %w[
+    show.bmp show.evpn show.macvrfs show.rpki show.rpki_vrps show.srv6_sids
+    show.vpn show.vpn_labels show.vrf show.vrfs
+  ].freeze
+
+  # Fields that require state deliberately outside this fixture. Each
+  # entry names the conditional field or subtree. An unlisted field in a
+  # populated view still has to be present on every row.
+  PEER_FEATURES = %w[auth end_of_rib_received families graceful_restart refresh ttl_security vrf].freeze
+  CONDITIONAL = {
+    'show.adj_in' => %w[rows[].srv6],
+    'show.adj_out' => %w[rows[].srv6],
+    'show.fib' => %w[rows[].srv6],
+    'show.link_state' => %w[rows[].adj_sids rows[].prefix_sid rows[].sr],
+    'show.peers' => PEER_FEATURES.map { |key| "[].#{key}" },
+    'show.rib' => %w[rows[].paths[].stale],
+    'show.routes' => %w[rows[].llgr_stale rows[].srv6 rows[].stale rows[].validation],
+    'show.status' => %w[evpn rpki srv6] + PEER_FEATURES.map { |key| "peers[].#{key}" }
+  }.freeze
+
+  def conditional_fixture_field?(method, field)
+    CONDITIONAL.fetch(method, []).any? do |prefix|
+      field == prefix || field.start_with?("#{prefix}.", "#{prefix}[].")
     end
   end
 
+  def test_routescope_read_contract
+    reads = RoutescopeVocabulary::BGP4RD.select { |method, _| method.start_with?('show.') }
+    reads.each do |method, paths|
+      if method == 'show.macvrf'
+        error = assert_raise(BGP::Daemon::Client::Error) { call(method, 'vni' => 100) }
+        assert_match(/no MAC-VRF for VNI 100/, error.message)
+        next
+      end
+
+      answer = call(method, PARAMS.fetch(method, {}))
+      if EMPTY_PAGES.include?(method)
+        assert_equal([], answer.fetch('rows'), method)
+        assert_equal(0, answer.fetch('total'), method)
+      end
+
+      # Routescope supports a legacy bare array for some paged views.
+      # Check the shape returned by this version of bgp4rd.
+      shape = answer.is_a?(Array) ? paths.select { |p| p.start_with?('[]') } : paths.reject { |p| p.start_with?('[]') }
+      assert(!shape.empty?, "#{method}: no recorded fields for its #{answer.class} response")
+      shape.each do |field|
+        next if EMPTY_PAGES.include?(method) && field.start_with?('rows[].')
+        next if conditional_fixture_field?(method, field)
+
+        if field.end_with?('capabilities[].capability.afi', 'capabilities[].capability.safi')
+          peers = method == 'show.status' ? answer.fetch('peers') : answer
+          peers.each do |peer|
+            multiprotocol = peer.fetch('capabilities').select { |capability| capability.fetch('code') == 1 }
+            assert(!multiprotocol.empty?, "#{method}: expected a multiprotocol capability")
+            assert_equal([], misses(multiprotocol, split(field.sub(/.*capabilities/, ''))), "#{method} #{field}")
+          end
+        else
+          assert_equal([], misses(answer, split(field)), "#{method} #{field}")
+        end
+      end
+    end
+
+    # The map locates the session on the interface with this address.
+    assert_equal(R1, call('show.peers').first.fetch('local_address'))
+    assert_equal(R2, call('show.peers', {}, @r2).first.fetch('local_address'))
+  end
+
   # The actions routescope sends, each with what a scenario or the panel
-  # sends, answer rather than refuse. Their answers are not read.
+  # sends. EVPN requires a configured MAC-VRF; see evpn_daemon_test.rb.
   def test_every_action_routescope_sends_answers
     actions = RoutescopeVocabulary::BGP4RD.keys.reject { |m| m.start_with?('show.', 'events.') }
     sent = { 'route.originate' => { 'prefix' => '10.9.0.0/24' }, 'route.withdraw' => { 'prefix' => '10.9.0.0/24' },
              'peer.refresh' => { 'peer' => R2 }, 'peer.clear' => { 'peer' => R2 }, 'peer.stop' => { 'peer' => R2 },
              'peer.start' => { 'peer' => R2 }, 'link_state.unreachable' => { 'unreachable' => 'keep' } }
-    assert_equal(sent.keys.sort, actions.sort, 'an action routescope sends that this test does not')
+    evpn_action = 'evpn.clear_duplicate'
+    assert_equal((sent.keys + [evpn_action]).sort, actions.sort,
+                 'an action routescope sends that this test does not')
+    error = assert_raise(BGP::Daemon::Client::Error) do
+      call(evpn_action, 'vni' => 100, 'mac' => '02:00:00:00:01:01')
+    end
+    assert_match(/this bgp4rd has no macvrfs/, error.message)
     sent.each do |method, params|
       assert_nothing_raised("#{method} #{params}") { call(method, params) }
     end
