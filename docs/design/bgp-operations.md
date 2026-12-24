@@ -602,6 +602,8 @@ neighbors:
 - **The new session.** Families without F, or missing, flush at once.
   The others stay stale until the peer's End-of-RIB for that family,
   or the stale timer, whichever is first.
+  The End-of-RIB can be read before the speaker's thread has told the
+  helper of the new session, on a busy host. It counts all the same.
 - **A connection during Established.** When the peer advertised GR,
   `Peer#accept` and `run_active` close the old session without a
   NOTIFICATION and keep the new one (4724 4.2 and 5). Without GR, as
