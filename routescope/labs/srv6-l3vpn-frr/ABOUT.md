@@ -17,3 +17,7 @@ It shows:
 `scenarios/gate.yml` (`gate`) checks the session, a VPN route and the pings; `gate.sh` checks what each router reads of the other's SIDs. FRR's End.DT6 is the legacy `table` form, which loses IPv6 to the far PE's own VRF address (bgp4r's spec, "Measured"), so VRF B is not pinged in IPv6 by the scenario; the gate pings both. No global table here: FRR's zebra failed to install its own End.DT4 for the default VRF in that measurement.
 
 pe2 sets `net.vrf.strict_mode` before making its VRFs: zebra installs a VRF's SIDs the moment the VRF appears, and one refused for strict mode is not tried again.
+
+## On the map
+
+The lab's `lab.yml` names `srv6-l3vpn-frr.clab.yml` and asks for one box per router (`map_grouping: namespace`, routescope's `docs/map-layout.md`). So the map has seven boxes: `pe1` with `pe1-bgp`, then `p`, `pe2`, `ce1a`, `ce1b`, `ce2a` and `ce2b`. Each node keeps its own actions in its box's menu.
