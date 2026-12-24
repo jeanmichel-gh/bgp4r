@@ -11,6 +11,7 @@ description: >-
   global table: pe1's 10.254.0.1 reaches pe2's 10.254.0.2. p's link to
   pe2 fails: the SIDs stop resolving and the sites lose each other. It
   comes back, and so do they.
+capture: [pe1]
 timeout: 300
 
 steps:

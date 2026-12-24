@@ -4,6 +4,7 @@ description: >-
   taking it down, then watch bgp4rd detect the loss and reset its BGP session.
   This lab configures 900 ms detection time. Reported observations come from
   RouteScope polls. Clear the loss and verify both protocols recover.
+capture: [bgp, frr]
 timeout: 120
 steps:
   - name: Inspect the healthy baseline

@@ -3,6 +3,7 @@ description: >-
   Take bgp:eth1 down so the peer loses carrier. Observe BFD and BGP on
   the same two routers, then bring the interface up and verify recovery.
   Compare this recording with the silent-loss run, where carrier stays up.
+capture: [bgp, frr]
 timeout: 120
 steps:
   - name: Inspect the healthy baseline

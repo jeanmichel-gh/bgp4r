@@ -8,6 +8,7 @@ description: >-
   r1 and r3 sign their session with TCP-AO. Both say tcp-ao. A route
   refresh from r1 makes both ends sign something, and both kernels
   count good segments and drop none.
+capture: [r3]
 timeout: 120
 
 steps:

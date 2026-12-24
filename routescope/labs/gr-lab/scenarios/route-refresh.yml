@@ -8,6 +8,7 @@ description: >-
   answers with BoRR, the routes and EoRR (RFC 7313). Then r1 asks FRR,
   with peer.refresh. The session stays Established through both, and r3
   keeps r2's route.
+capture: [r1]
 timeout: 180
 
 steps:

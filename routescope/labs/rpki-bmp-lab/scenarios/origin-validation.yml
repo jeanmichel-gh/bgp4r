@@ -8,6 +8,7 @@ description: >-
   Invalid, and 10.3.0.0/24, NotFound. Both routers give each the same
   state and hold all three, since neither rejects an Invalid route. s1
   withdraws them at the end.
+capture: [s1]
 timeout: 240
 
 steps:

@@ -50,6 +50,8 @@ topology:
       labels:
         routescope.kind: frr
         routescope.protocols: bgp,bfd
+        # bgp captures the BGP session, frr the BFD one: BGP is captured alone.
+        routescope.capture-protocol: bfd
       binds:
         - frr/daemons:/etc/frr/daemons
         - frr/frr.conf:/etc/frr/frr.conf

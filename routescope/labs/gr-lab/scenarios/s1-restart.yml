@@ -9,6 +9,7 @@ description: >-
   r1 says the peer is restarting and keeps its one route stale, so r3
   holds it throughout. s1 comes back, sends End-of-RIB, and the route
   is fresh again.
+capture: [s1]
 timeout: 180
 
 steps:
