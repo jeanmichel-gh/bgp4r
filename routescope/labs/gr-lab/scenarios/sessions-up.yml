@@ -9,6 +9,7 @@ description: >-
   too, multihop through r1. Each comes up with graceful restart, r3
   holds r2's route through r1, s1 announces one, and r3 holds that one
   too. s1 withdraws it at the end.
+capture: [s1]
 timeout: 180
 
 steps:

@@ -9,6 +9,7 @@ description: >-
   5 s. r2 keeps 10.5.0.0/24 stale, then for long_lived with LLGR_STALE,
   and says so on its peer row with the seconds left. s1 comes back and
   the route is fresh again.
+capture: [r2]
 timeout: 180
 
 steps:

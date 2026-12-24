@@ -9,6 +9,7 @@ description: >-
   restart, then for long_lived with LLGR_STALE once the Restart Time is
   over, and passes it on with that community to r3 and r2, which list
   LLGR. Neither keeps it stale. s1 comes back and the community goes.
+capture: [s1]
 timeout: 180
 
 steps:

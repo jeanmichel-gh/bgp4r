@@ -8,6 +8,7 @@ description: >-
   m1, a bgp4r-bmp. s1 announces 10.4.1.0/24 and 10.4.2.0/24, and both
   routers hold them; m1 holds the same routes from each. s1 withdraws
   them at the end.
+capture: [s1]
 timeout: 180
 
 steps:
