@@ -1,6 +1,6 @@
 ---
 title: L3VPN and the global table over SRv6, isis4r and bgp4rd
-tags: [l3vpn, srv6, bgp, isis]
+tags: [l3vpn, sr, bgp, isis]
 role: main
 ---
 # srv6-l3vpn-ruby
