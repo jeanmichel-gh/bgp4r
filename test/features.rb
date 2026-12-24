@@ -365,7 +365,7 @@ module Features
       :doc   => 'docs/rpki.md',
       :unit  => %w[rtr/client_test rtr/vrps_test daemon/rpki_test rtr/validation_test fault_test daemon/cli_doc_test],
       :functional => %w[rpki_daemon_test],
-      :lab   => %w[rpki_frr_test rpki_lab_topology_test],
+      :lab   => %w[rpki_frr_test rpki_bmp_lab_topology_test],
     },
 
     'rpki-fault-matrix' => {
@@ -413,7 +413,7 @@ module Features
       :doc   => 'docs/bmp.md',
       :unit  => %w[daemon/bmp_test bmp/routes_test bmp/station_test rib/table_test],
       :functional => %w[bmp_daemon_test],
-      :lab   => %w[bmp_bgp4rd_frr_test bmp_lab_topology_test],
+      :lab   => %w[bmp_bgp4rd_frr_test rpki_bmp_lab_topology_test],
     },
 
     'llgr' => {

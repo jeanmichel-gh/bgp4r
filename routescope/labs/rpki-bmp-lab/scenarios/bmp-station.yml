@@ -1,9 +1,8 @@
 # A scenario for routescope's Scenarios panel (docs/scenarios.md there).
-# The lab at rest: s1's sessions to r1 and r2 up, and s1's routes on
-# both. What m1 holds is gate.sh's checks: routescope has no driver for
-# a BMP station yet (routescope docs/design/bgp-operations-views.md
-# leaves it for later).
-name: Sessions up
+# Both routers report to m1, and s1's routes are on both. What m1 holds
+# is gate.sh's checks: routescope reads the routers' side of BMP, not
+# the station's.
+name: BMP station
 description: >-
   s1, a bgp4r-sim, dials r1, a bgp4rd, and r2, FRR. Both report s1 to
   m1, a bgp4r-bmp. s1 announces 10.4.1.0/24 and 10.4.2.0/24, and both
@@ -16,6 +15,11 @@ steps:
     within: 90
   - expect: { bgp_session: { node: r2, peer: 10.0.24.2, state: established } }
     within: 90
+
+  - expect: { bmp_station: { node: r1, station: '10.0.16.2:5000', state: up } }
+    within: 60
+  - expect: { bmp_station: { node: r2, station: '10.0.26.2:5000', state: up } }
+    within: 60
 
   - bgp: announce
     node: s1

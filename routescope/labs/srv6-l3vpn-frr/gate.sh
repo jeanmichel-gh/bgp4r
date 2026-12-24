@@ -2,7 +2,7 @@
 # The gate of srv6-l3vpn-frr: an L3VPN over SRv6 (RFC 9252) between
 # bgp4rd and FRR 10.7.1, the interop lab of bgp4r
 # docs/design/srv6-services.md. It prints what the routers answer and
-# one `CHECK ok` or `CHECK FAIL` line per fact, as rpki-lab's gate does,
+# one `CHECK ok` or `CHECK FAIL` line per fact, as gr-lab's gate does,
 # and exits 1 at the end if any failed.
 #
 #   1. pe1's bgp4rd and pe2's FRR Established over their IPv6 loopbacks.

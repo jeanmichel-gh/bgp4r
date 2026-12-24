@@ -1,33 +1,42 @@
-# rpki-lab: route origin validation (RFC 6811) with r1, a bgp4rd, and
-# r2, FRR, each taking the VRPs of c1, a bgp4r-rtr cache, over RTR (RFC
-# 8210). bgp4r's docs/design/bgp-operations.md, "Labs".
+# rpki-bmp-lab: r1, a bgp4rd, and r2, FRR, side by side on two BGP
+# operations. Each takes the VRPs of c1, a bgp4r-rtr cache, over RTR
+# (RFC 8210) for route origin validation (RFC 6811), and each reports
+# its peer s1 to m1, a bgp4r-bmp station, over BMP (RFC 7854). bgp4r's
+# docs/design/bgp-operations.md, "Labs".
 #
 #                     s1 (bgp4r-sim, AS 65004)
 #               10.0.14.2 eth1        eth2 10.0.24.2
 #                   /                        \
 #   10.0.14.1 eth1 r1 (bgp4rd, AS 65001)   r2 (FRR 10.7.1, AS 65002) eth1 10.0.24.1
-#   10.0.15.1 eth2  \                        / eth2 10.0.25.1
-#                10.0.15.2 eth1        eth2 10.0.25.2
-#                     c1 (bgp4r-rtr, the RTR cache)
+#                  | \                      / |
+#             eth2 |  \ eth3          eth3 /  | eth2
+#                  |   \                  /   |
+#                  |    `--- m1 --------'    |      m1 (bgp4r-bmp, the station)
+#                  `-------- c1 -------------'      c1 (bgp4r-rtr, the RTR cache)
 #
 #   link      prefix          ends
 #   r1 - s1   10.0.14.0/30    r1:eth1 .1    s1:eth1 .2
 #   r1 - c1   10.0.15.0/30    r1:eth2 .1    c1:eth1 .2
+#   r1 - m1   10.0.16.0/30    r1:eth3 .1    m1:eth1 .2
 #   r2 - s1   10.0.24.0/30    r2:eth1 .1    s1:eth2 .2
 #   r2 - c1   10.0.25.0/30    r2:eth2 .1    c1:eth2 .2
+#   r2 - m1   10.0.26.0/30    r2:eth3 .1    m1:eth2 .2
 #
 # s1 announces a Valid, an Invalid and a NotFound prefix to both
 # routers; r1 and r2 must give each the same state, and follow c1 when
-# its table changes. gate.sh is the check.
+# its table changes. Then s1 announces three more, and the two
+# pre-policy reports at m1 must hold the same routes. Each router also
+# reports its post-policy view and its Loc-RIB (RFC 9069), with a route
+# of its own. gate.sh is the check.
 #
-# All three bgp4r nodes come from bgp4r-lab:latest, the root
+# All four bgp4r nodes come from bgp4r-lab:latest, the root
 # Dockerfile's `lab-node` stage, and are told apart by their command.
 #
 #   docker build --target lab-node --build-context bfd4r=../bfd4r -t bgp4r-lab:latest .
-#   sudo containerlab deploy -t routescope/labs/rpki-lab/rpki-lab.clab.yml
-#   LAB=rpki-lab routescope/labs/rpki-lab/gate.sh
-#   sudo containerlab destroy -t routescope/labs/rpki-lab/rpki-lab.clab.yml
-name: rpki-lab
+#   sudo containerlab deploy -t routescope/labs/rpki-bmp-lab/rpki-bmp-lab.clab.yml
+#   routescope/labs/rpki-bmp-lab/gate.sh
+#   sudo containerlab destroy -t routescope/labs/rpki-bmp-lab/rpki-bmp-lab.clab.yml
+name: rpki-bmp-lab
 
 topology:
   nodes:
@@ -44,6 +53,7 @@ topology:
       exec:
         - ip addr add 10.0.14.1/30 dev eth1
         - ip addr add 10.0.15.1/30 dev eth2
+        - ip addr add 10.0.16.1/30 dev eth3
 
     r2:
       kind: linux
@@ -84,8 +94,25 @@ topology:
         - ip addr add 10.0.15.2/30 dev eth1
         - ip addr add 10.0.25.2/30 dev eth2
 
+    # The station listens on 0.0.0.0:5000, and its API on 127.0.0.1:8080,
+    # reached with docker exec. Its JSON lines go to standard output,
+    # which is `docker logs`. routescope reads
+    # each router's side of the session, and has no driver for the
+    # station itself, so m1 is a plain Linux node there.
+    m1:
+      kind: linux
+      image: bgp4r-lab:latest
+      cmd: exe/bgp4r-bmp
+      labels:
+        routescope.kind: linux
+      exec:
+        - ip addr add 10.0.16.2/30 dev eth1
+        - ip addr add 10.0.26.2/30 dev eth2
+
   links:
     - endpoints: ["r1:eth1", "s1:eth1"]
     - endpoints: ["r1:eth2", "c1:eth1"]
     - endpoints: ["r2:eth1", "s1:eth2"]
     - endpoints: ["r2:eth2", "c1:eth2"]
+    - endpoints: ["r1:eth3", "m1:eth1"]
+    - endpoints: ["r2:eth3", "m1:eth2"]

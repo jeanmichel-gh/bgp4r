@@ -95,7 +95,7 @@ class BGP_Daemon_Config_Test < Test::Unit::TestCase
   end
 
   # RPKI's caches and BMP's stations are lists of mappings, as in
-  # rpki-lab's and bmp-lab's r1. Before they were ordinal lists, a
+  # rpki-bmp-lab's r1. Before they were ordinal lists, a
   # configuration with either did not render: link_state.unreachable,
   # every config. edit, show.configuration as set lines and a SIGHUP
   # reload raised on it.

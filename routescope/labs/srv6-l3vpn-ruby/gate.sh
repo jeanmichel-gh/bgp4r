@@ -2,7 +2,7 @@
 # The gate of srv6-l3vpn-ruby: an L3VPN and the global table over SRv6
 # (RFC 9252), isis4r and bgp4rd as both PEs (bgp4r
 # docs/design/srv6-services.md, "The labs"). It prints what the nodes
-# answer and one `CHECK ok` or `CHECK FAIL` line per fact, as rpki-lab's
+# answer and one `CHECK ok` or `CHECK FAIL` line per fact, as gr-lab's
 # gate does, and exits 1 at the end if any failed.
 #
 #   1. pe1 and pe2 Established over their IPv6 loopbacks, and pe1 to inj.

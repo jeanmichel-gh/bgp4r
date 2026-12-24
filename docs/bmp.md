@@ -594,7 +594,7 @@ and asserted there:
 - **No findings** but the two section 4 lists, `reserved_flags` and
   `unknown_stat`.
 
-FRR 10.7.1, measured in `routescope/labs/bmp-lab` on 2026-11-29,
+FRR 10.7.1, measured in `routescope/labs/rpki-bmp-lab` on 2026-11-29,
 sends the AS_PATH as received, with no AS of its own in front. It
 sends a Peer Up for its Loc-RIB, peer type 3, with only pre-policy
 monitored, and no End-of-RIB for its peer, neither when the station's
@@ -603,7 +603,7 @@ session begins nor after the peer comes back.
 With all three views monitored, measured in the same lab on 2026-12-02:
 
 - **No pre-policy withdrawal for a route its inbound policy denies.**
-  `bmp-lab`'s route-map denies 10.4.3.0/24. When the sim withdraws it,
+  The lab's route-map denies 10.4.3.0/24. When the sim withdraws it,
   FRR sends nothing, and the station's pre-policy view keeps it until
   the sim's Peer Down. RFC 7854 section 2 defines pre-policy as the
   Adj-RIB-In before policy.

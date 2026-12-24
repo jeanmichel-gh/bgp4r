@@ -21,7 +21,7 @@ amounts. Measured 2026-11-03:
 |---|---|---:|---|---|
 | unit | Ruby | 211 | 21s | `ruby test/run_unit.rb` |
 | functional | a loopback socket | 38 | 18s | one file at a time, below |
-| lab | gobgpd, FRR, Docker or root | 60 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
+| lab | gobgpd, FRR, Docker or root | 59 | 10s to 400s per group | `ruby test/run_lab.rb GROUP` |
 
 **The first two tiers together are under a minute and need nothing
 installed.** That is worth knowing before reaching for a lab test.
@@ -254,7 +254,7 @@ bmp: in bgp4rd: each peer reported to BMP stations, a Peer Up with both OPENs, t
 - 4 unit files, 1 functional
 - lab:
   - `bmp_bgp4rd_frr_test`, needs frr
-  - `bmp_lab_topology_test`
+  - `rpki_bmp_lab_topology_test`
 
 ```
 ruby test/run_feature.rb bmp-daemon
@@ -799,8 +799,8 @@ bgp4rd's rpki: key: an RTR client per cache, the VRPs of the preferred caches, a
 - Read first: `docs/rpki.md`
 - 6 unit files, 1 functional
 - lab:
+  - `rpki_bmp_lab_topology_test`
   - `rpki_frr_test`, needs frr
-  - `rpki_lab_topology_test`
 
 ```
 ruby test/run_feature.rb rpki-origin-validation
@@ -1272,5 +1272,5 @@ test file has to be tagged before the suite is green again, which is
 the same arrangement `test/unit/lab_groups_test.rb` has with the CI
 matrix.
 
-309 of 309 test files are tagged. The
+308 of 308 test files are tagged. The
 remainder, if any, is what the guard names.
