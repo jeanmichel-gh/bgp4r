@@ -1,6 +1,6 @@
 ---
 title: L3VPN and the global table over SRv6, isis4r and bgp4rd
-tags: [l3vpn, srv6, bgp, isis]
+tags: [l3vpn, sr, bgp, isis]
 role: main
 ---
 # srv6-l3vpn-ruby
@@ -19,3 +19,7 @@ It shows:
 `scenarios/gate.yml` (`gate`) checks the sessions, a VPN route, the pings and the link failure. `gate.sh` checks the rest: every SID installed on both PEs, each VRF route toward the other's SID, the global table's routes, and inj's SID moving. README.md has the addresses and the commands.
 
 Each PE's start command sets what bgp4rd leaves to the lab: `net.vrf.strict_mode` 1, `rp_filter` 0 (with 2, End.DT4 and End.DT46 drop the IPv4 packet they decapsulate), `sr0`, `ip sr tunsrc`, the VRF devices and `gmain`.
+
+## On the map
+
+The lab's `lab.yml` names `srv6-l3vpn-ruby.clab.yml` and asks for one box per router (`map_grouping: namespace`, routescope's `docs/map-layout.md`). So the map has eight boxes: `pe1` with `pe1-bgp`, `pe2` with `pe2-bgp`, then `p`, `inj`, `ce1a`, `ce1b`, `ce2a` and `ce2b`. Each node keeps its own actions in its box's menu.
