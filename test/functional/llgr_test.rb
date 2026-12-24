@@ -187,6 +187,26 @@ class TestLlgr < Test::Unit::TestCase
     assert_nil(gr_row[:state])
   end
 
+  # The speaker's thread that calls the helper's up runs late, as on a
+  # busy host: the End-of-RIB it missed still ends the period.
+  def test_back_with_an_end_of_rib_before_the_helper_knows
+    speaker
+    restarting(llst: 30)
+    assert(wait_until { adj_in.values.uniq == [['long_lived', true]] })
+    late = Queue.new
+    @sp.peer('127.0.0.2').graceful_restart.define_singleton_method(:up) { |i| late.pop ; super(i) }
+    @peer = dial('127.0.0.2', 65_001, gr: 0, llgr: [1, 1, true, 30])
+    announce(@peer, ['10.1.0.0/16'])
+    @peer.send_message(BGP::Update.end_of_rib_marker)
+    # A route after the End-of-RIB, so that once it is here the
+    # End-of-RIB was read.
+    announce(@peer, ['10.3.0.0/16'])
+    assert(wait_until { adj_in.key?('10.3.0.0/16') }, adj_in.inspect)
+    late << true
+    assert(wait_until { adj_in.keys.sort == ['10.1.0.0/16', '10.3.0.0/16'] }, adj_in.inspect)
+    assert_nil(gr_row[:state])
+  end
+
   # Section 4.2: a route with NO_LLGR "MUST NOT be retained".
   def test_no_llgr
     speaker

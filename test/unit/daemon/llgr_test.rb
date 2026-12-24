@@ -231,6 +231,21 @@ class TestDaemonLlgr < Test::Unit::TestCase
     assert_equal(1, @sp.done.count { |a, *| a == :purge }, 'once')
   end
 
+  # An End-of-RIB read before the speaker's thread calls up counts:
+  # gr-lab's r1 stayed long_lived for the LLST in routescope's CI.
+  def test_an_end_of_rib_before_up_counts
+    o = open(gr(0, [1, 1, true]), llgr([1, 1, true, 100]))
+    h = helper
+    h.down(info(o), :tcp)
+    h.expire
+    @sp.done.clear
+    h.update(eor)
+    assert_equal('long_lived', h.state)
+    h.up(info(o))
+    assert_equal([[:purge, 1, 1]], @sp.done)
+    assert_nil(h.state)
+  end
+
   # "the Helper MUST immediately remove all the stale routes" when the
   # new capability does not keep them.
   def test_back_without_what_keeps_them

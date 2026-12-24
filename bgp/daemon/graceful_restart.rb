@@ -294,6 +294,8 @@ module BGP
         # @llst, set by down: [afi, safi] => its Long-Lived Stale Time, from the last session
         @llgr_until = {}    # [afi, safi] => when its LLGR period ends
         @syncing = []       # LLGR families waiting for their End-of-RIB
+        @away = false       # families are kept, and up has not finished with the new session
+        @early = []         # families whose End-of-RIB came while @away
         @n = nil            # whether the last session exchanged the N bit
         @watcher = nil
       end
@@ -355,6 +357,9 @@ module BGP
           @restart_at = (families - in_llgr).to_h { |f| [f, now + (gr_fams.include?(f) ? time : 0)] }
           @llst = llst
           @waiting = {}
+          @syncing = []
+          @away = true
+          @early = []
         end
         event("helper started after #{cause}: #{families.size} famil#{families.size == 1 ? 'y' : 'ies'} kept stale for the peer's Restart Time, #{time} s",
               :helper => { :families => families.collect { |a, s| { :afi => a, :safi => s } }, :restart_time => time,
@@ -367,7 +372,21 @@ module BGP
       # The session is Established again. Families not listed with F set
       # in the new OPEN go now; the rest wait for End-of-RIB or the stale
       # timer.
+      #
+      # The speaker's thread calls this and the neighbor's calls update,
+      # so on a busy host a family's End-of-RIB can come first. update
+      # keeps it, and it counts here.
       def up(session_info)
+        back(session_info)
+        waited = @lock.synchronize do
+          fams, @early, @away = @early, [], false
+          fams.select { |f| end_of_rib(f) }
+        end
+        waited.each { |f| purge(*f, 'End-of-RIB') }
+      end
+
+      # The first half of up: what goes now, and what waits.
+      def back(session_info)
         n = GracefulRestart.exchanged?(session_info)
         kept, long = @lock.synchronize do
           @n = n
@@ -392,12 +411,19 @@ module BGP
         return unless msg.is_a?(BGP::Update)
         fam = msg.end_of_rib or return
         waited = @lock.synchronize do
-          # Section 4.2: the LLST timer "is neither stopped nor updated
-          # until the EoR marker is received".
-          long = @syncing.delete(fam) && @llgr_until.delete(fam)
-          @waiting.delete(fam) || long
+          @early |= [fam] if @away
+          !@away && end_of_rib(fam)
         end
         purge(*fam, 'End-of-RIB') if waited
+      end
+
+      # Under the lock: whether the family waited for its End-of-RIB,
+      # which it no longer does.
+      def end_of_rib(fam)
+        # Section 4.2: the LLST timer "is neither stopped nor updated
+        # until the EoR marker is received".
+        long = @syncing.delete(fam) && @llgr_until.delete(fam)
+        @waiting.delete(fam) || long
       end
 
       # Purges what ran out by now: every kept family once the Restart
@@ -463,10 +489,12 @@ module BGP
         end
       end
 
+      private :back, :end_of_rib
+
       private
 
       def clear
-        @lock.synchronize { @restart_at = {} ; @waiting = {} ; @llst = {} ; @llgr_until = {} ; @syncing = [] }
+        @lock.synchronize { @restart_at = {} ; @waiting = {} ; @llst = {} ; @llgr_until = {} ; @syncing = [] ; @away = false ; @early = [] }
       end
 
       # { [afi, safi] => seconds } for each family that gets an LLGR

@@ -125,6 +125,35 @@ class TestDaemonGracefulRestart < Test::Unit::TestCase
     assert_equal([[1, 1, 'stale_time']], h2.expire)
   end
 
+  # The neighbor's thread delivers the new session's messages, and
+  # another calls up. An End-of-RIB read before up counts.
+  def test_an_end_of_rib_before_up_counts
+    h = helper('stale_time' => 200)
+    both = info(open(gr(120, [1, 1, true], [2, 1, true])))
+    h.down(both, :tcp)
+    @sp.purged.clear
+    h.update(eor)
+    assert_equal('restarting', h.state, 'up has yet to say which families stay')
+    h.up(both)
+    assert_equal([[1, 1]], @sp.purged, 'what is still stale goes')
+    assert_equal([{ :afi => 2, :safi => 1 }], h.row[:families], 'IPv6 still waits for its own')
+    h.update(eor(2, 1))
+    assert_nil(h.state)
+  end
+
+  # One read on a session that dropped before up says nothing of the next.
+  def test_an_end_of_rib_before_up_ends_with_its_session
+    h = helper('stale_time' => 200)
+    v4 = info(open(gr(120, [1, 1, true])))
+    h.down(v4, :tcp)
+    h.update(eor)
+    h.down(v4, :tcp)
+    @sp.purged.clear
+    h.up(v4)
+    assert_equal([], @sp.purged)
+    assert_equal('helper', h.state)
+  end
+
   # A watcher that ended between the session coming back and the
   # stale timer starting is started again.
   def test_the_stale_timer_has_a_watcher
