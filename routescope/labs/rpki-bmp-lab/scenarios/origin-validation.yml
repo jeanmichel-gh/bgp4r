@@ -1,0 +1,45 @@
+# A scenario for routescope's Scenarios panel (docs/scenarios.md there).
+# Route origin validation (RFC 6811) at rest. gate.sh also changes c1's
+# table, which no scenario step does.
+name: Origin validation
+description: >-
+  r1, a bgp4rd, and r2, FRR, both take the VRPs of c1, a bgp4r-rtr. s1,
+  a bgp4r-sim, announces 10.1.0.0/24, Valid by c1's table, 10.2.0.0/24,
+  Invalid, and 10.3.0.0/24, NotFound. Both routers give each the same
+  state and hold all three, since neither rejects an Invalid route. s1
+  withdraws them at the end.
+timeout: 240
+
+steps:
+  - expect: { bgp_session: { node: r1, peer: 10.0.14.2, state: established } }
+    within: 90
+  - expect: { bgp_session: { node: r2, peer: 10.0.24.2, state: established } }
+    within: 90
+  - expect: { rpki_cache: { node: r1, cache: 10.0.15.2, state: up, vrps: 3 } }
+    within: 60
+  - expect: { rpki_cache: { node: r2, cache: 10.0.25.2, state: connected, vrps: 3 } }
+    within: 60
+
+  - bgp: announce
+    node: s1
+    prefixes: [10.1.0.0/24, 10.2.0.0/24, 10.3.0.0/24]
+  - expect: { bgp_prefix: { node: r1, prefix: 10.1.0.0/24, validation: valid } }
+    within: 30
+  - expect: { bgp_prefix: { node: r1, prefix: 10.2.0.0/24, validation: invalid } }
+    within: 10
+  - expect: { bgp_prefix: { node: r1, prefix: 10.3.0.0/24, validation: notfound } }
+    within: 10
+  - expect: { bgp_prefix: { node: r2, prefix: 10.1.0.0/24, validation: valid } }
+    within: 30
+  - expect: { bgp_prefix: { node: r2, prefix: 10.2.0.0/24, validation: invalid } }
+    within: 10
+  - expect: { bgp_prefix: { node: r2, prefix: 10.3.0.0/24, validation: notfound } }
+    within: 10
+
+  - bgp: withdraw
+    node: s1
+    prefixes: [10.1.0.0/24, 10.2.0.0/24, 10.3.0.0/24]
+  - expect: { bgp_prefix: { node: r1, prefix: 10.2.0.0/24, present: false } }
+    within: 30
+  - expect: { bgp_prefix: { node: r2, prefix: 10.2.0.0/24, present: false } }
+    within: 30

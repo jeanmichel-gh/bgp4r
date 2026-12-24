@@ -17,9 +17,10 @@ It exercises:
 - a withdrawal reaching BIRD at the far end of the chain
 - a standard, an extended and a large community crossing intact
 - a session flap counted, and every speaker done with its work afterwards
+- a malformed UPDATE that does not cost the session (RFC 7606)
 - traffic forwarded from every router's loopback to every other's, by the routes BGP installed
 
-The seven scenarios in `scenarios/` drive these, and each opens by waiting for the sessions. Six check one point each. Run them on a freshly started lab: each expects its prefixes absent at the start, so a second run fails there. The seventh, `walkthrough.yml`, is the teaching walkthrough below; it cleans up after itself and runs again on the same lab. README.md has the addressing, the images and the commands to read each router by hand.
+The eight scenarios in `scenarios/` drive these, and each opens by waiting for the sessions. Seven check one point each. Run them on a freshly started lab: most expect their prefixes absent at the start, so a second run fails there. The eighth, `walkthrough.yml`, is the teaching walkthrough below; it and `malformed-update.yml` clean up after themselves and run again on the same lab. README.md has the addressing, the images and the commands to read each router by hand.
 
 ## Forwarding
 

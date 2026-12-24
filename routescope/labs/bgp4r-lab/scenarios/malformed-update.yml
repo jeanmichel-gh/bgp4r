@@ -1,0 +1,64 @@
+# A malformed UPDATE from inj1 on a session that has to survive it. RFC
+# 7606 section 7.1 has an UPDATE with an undefined ORIGIN value handled
+# as treat-as-withdraw, where RFC 4271 closed the session and lost every
+# route it carried.
+#
+# The case is named, `origin_value`, from bgp4r's own catalog
+# (BGP::Fault), and the injector builds the octets.
+#
+# What this does not check: that 10.7.0.0/24 itself is withdrawn. bgp4rd
+# finds the error and still installs an IPv4 unicast route that came with
+# it (2026-12-24), which is a bug of its own. The check goes here with
+# the fix.
+#
+# RUN: passed through routescope on the VM, 2026-12-24, twice.
+
+name: A malformed UPDATE does not cost the session
+description: >-
+  inj1 announces 10.7.1.0/24, which reaches BIRD at the far end. It then
+  sends an UPDATE for 10.7.0.0/24 with an ORIGIN value that does not
+  exist. RFC 7606 has rtr keep the session, so 10.7.1.0/24 stays on every
+  router, and the next good UPDATE on the same session is taken.
+capture: [rtr]
+timeout: 240
+
+steps:
+  - expect: { bgp_session: { node: rtr, peer: 10.0.10.1, state: established } }
+    within: 60
+  - expect: { bgp_session: { node: r1, peer: 10.1.13.2, state: established } }
+    within: 60
+    name: and the BIRD session, read from r1
+
+  - bgp: announce
+    node: inj1
+    prefixes: [10.7.1.0/24]
+  - expect: { bgp_prefix: { node: r3, prefix: 10.7.1.0/24, as_path: '65000 65010' } }
+    within: 25
+
+  - mark: inj1 sends 10.7.0.0/24 with an undefined ORIGIN value
+  - bgp: fault
+    node: inj1
+    case: origin_value
+    prefixes: [10.7.0.0/24]
+
+  # A good UPDATE behind the bad one, on the same session. Its MED is how
+  # rtr's table shows it was read.
+  - bgp: announce
+    node: inj1
+    prefixes: [10.7.0.0/24]
+    med: 50
+  - expect: { bgp_prefix: { node: rtr, prefix: 10.7.0.0/24, med: 50 } }
+    within: 15
+    measure: good_update_after_the_bad_one
+  - expect: { bgp_session: { node: rtr, peer: 10.0.10.1, state: established } }
+    name: the session never went down
+  - expect: { bgp_prefix: { node: r3, prefix: 10.7.1.0/24, present: true } }
+    name: and the prefix announced before is still at the far end
+
+  - bgp: withdraw
+    node: inj1
+    prefixes: [10.7.0.0/24, 10.7.1.0/24]
+  - expect: { bgp_prefix: { node: rtr, prefix: 10.7.0.0/24, present: false } }
+    within: 15
+  - expect: { bgp_prefix: { node: r3, prefix: 10.7.1.0/24, present: false } }
+    within: 25

@@ -2073,6 +2073,12 @@ As built, `gr-lab`, 2026-11-28:
   topology runs watchfrr itself.
 - routescope's CI lane for it is routescope's change, after #420.
 
+**`rpki-lab` and `bmp-lab` are one lab since 2026-12-24**,
+`routescope/labs/rpki-bmp-lab`: the same `r1`, `r2` and `s1`, with `c1`
+on their eth2 and `m1` on their eth3, and one gate. The routers' own
+routes are 10.5.1.0/24 and 10.5.2.0/24 there. Below is each as it was
+built.
+
 As built, `rpki-lab`, 2026-11-29:
 
 - The four nodes of the table. `s1` has one link to each router, and

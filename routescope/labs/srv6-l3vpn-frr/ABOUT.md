@@ -1,7 +1,7 @@
 ---
 title: L3VPN over SRv6 between bgp4rd and FRR
 tags: [l3vpn, srv6, bgp, isis]
-role: interop
+role: test
 ---
 # srv6-l3vpn-frr
 

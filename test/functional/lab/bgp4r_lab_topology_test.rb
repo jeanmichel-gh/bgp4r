@@ -668,7 +668,7 @@ class LabBgp4rLabTopologyTest < Test::Unit::TestCase
 
   def test_every_scenario_loads_and_has_a_name_steps_and_a_timeout
     assert_equal %w[communities-cross.yml flap-and-drain.yml flip-the-winner.yml
-                    inject-and-cross.yml med-decides.yml walkthrough.yml
+                    inject-and-cross.yml malformed-update.yml med-decides.yml walkthrough.yml
                     withdraw-reaches-bird.yml], scenario_files
     scenario_files.each do |f|
       s = load_yaml("scenarios/#{f}")
@@ -789,8 +789,8 @@ class LabBgp4rLabTopologyTest < Test::Unit::TestCase
     rows = readme.scan(/^\| `(\S+\.yml)` \| (\d|walkthrough) \| (.+?) \|$/)
     assert_equal scenario_files, rows.collect { |r| r[0] }.sort,
                  'the README scenario table and the folder disagree'
-    assert_equal %w[2 3 4 5 6 7], rows.collect { |r| r[1] }.grep(/\A\d\z/).sort,
-                 "six rows must cover the README's points 2 to 7, one each"
+    assert_equal %w[2 3 4 5 6 7 8], rows.collect { |r| r[1] }.grep(/\A\d\z/).sort,
+                 "seven rows must cover the README's points 2 to 8, one each"
     assert_equal [%w[walkthrough.yml walkthrough]], rows.collect { |r| r[0, 2] }.reject { |r| r[1] =~ /\A\d\z/ },
                  'and one row is the teaching walkthrough, with no point of its own'
     rows.each do |file, _point, actions|

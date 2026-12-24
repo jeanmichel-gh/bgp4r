@@ -219,7 +219,7 @@ class LabSrv6LabsTopologyTest < Test::Unit::TestCase
   end
 
   def test_about_names_the_lab_its_role_and_each_scenario
-    { RUBY => 'main', FRR => 'interop' }.each do |dir, role|
+    { RUBY => 'main', FRR => 'test' }.each do |dir, role|
       about = read(dir, 'ABOUT.md')
       front = YAML.safe_load(about[/\A---\n(.*?)\n---\n/m, 1])
       assert_equal(role, front['role'], dir)

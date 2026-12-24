@@ -94,6 +94,7 @@ for the RIB pane, and a flap for the Peers pane.
 | 5 | A withdraw removing it from BIRD | `scenarios/withdraw-reaches-bird.yml` |
 | 6 | A standard, an extended and a large community reaching BIRD intact | `scenarios/communities-cross.yml` |
 | 7 | A flap counted, and every speaker done with its work afterwards | `scenarios/flap-and-drain.yml` |
+| 8 | A malformed UPDATE that does not cost the session (RFC 7606) | `scenarios/malformed-update.yml` |
 
 Point 3 is the one no other node here can answer about itself. `show bgp`
 and `birdc show route` give the winner; `rtr` gives the RFC 4271 section
@@ -276,7 +277,7 @@ kernel. So `rtr` can write table 100.
 
 ## The scenarios
 
-Six files, one per point 2 to 7, in the language
+Seven files, one per point 2 to 8, in the language
 `docs/routescope-labs.md` section 9.3 designs: a `bgp:` step key with
 its own action list, and the `bgp_` conditions. Points 6 and 7 use the
 two that routescope's BGP panes work added, `bgp_drained` and the
@@ -290,9 +291,10 @@ two that routescope's BGP panes work added, `bgp_drained` and the
 | `withdraw-reaches-bird.yml` | 5 | `announce`, `withdraw` |
 | `communities-cross.yml` | 6 | `announce` |
 | `flap-and-drain.yml` | 7 | `announce`, `session.flap` |
+| `malformed-update.yml` | 8 | `announce`, `fault`, `withdraw` |
 | `walkthrough.yml` | walkthrough | `announce`, `attribute`, `withdraw` |
 
-`walkthrough.yml` is a seventh file and a point of none: the teaching
+`walkthrough.yml` is an eighth file and a point of none: the teaching
 walkthrough in `ABOUT.md`, with `pause:` steps that say what to look at
 in the page. It uses 10.6.0.0/24, withdraws it first and last, and so
 runs again on the same lab. Its checks fail a run as the others' do.
@@ -310,8 +312,8 @@ no Docker.
 **Unlike add-path's, none of them is waiting on bgp4r.** That folder's
 table records two of its three scenarios as needing the injector, which
 did not exist when it was written; `bgp4r-sim` is built now, so every
-action these six use is one the injector answers today. routescope's
-`bgp4r-lab` CI job runs them, and all six pass.
+action these use is one the injector answers today. routescope's
+`bgp4r-lab` CI job runs them, and all pass.
 
 ## What has been run, and what has not
 

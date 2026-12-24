@@ -202,7 +202,6 @@ module LabGroups
     'local' => %w[
       add_path_topology_test
       bfd_frr_lab_topology_test
-      bmp_lab_topology_test
       bgp4r_lab_topology_test
       evpn_srv6_netns_test
       fib_test
@@ -212,7 +211,7 @@ module LabGroups
       gr_lab_topology_test
       log_level_test
       routegen_loopback_test
-      rpki_lab_topology_test
+      rpki_bmp_lab_topology_test
       rr_lab_topology_test
       speaker_router_test
       speaker_test

@@ -1,0 +1,45 @@
+# r1, a bgp4rd in AS 65001, the router whose behaviour the lab shows:
+# origin validation (RFC 6811) from c1's VRPs (RFC 8210), and its peer
+# s1 reported to m1, a bgp4r-bmp (RFC 7854). bgp4r's docs/daemon.md,
+# docs/rpki.md section 5 and docs/bmp.md section 7 are the guide to
+# each key.
+#
+# `invalid: accept`, the default, keeps an Invalid route in the
+# decision (RFC 6811 section 2), as r2 does, so the two hold the same
+# routes and differ, if at all, only in the state each gives them.
+# `retry: 2` is the wait between connections to c1 before c1 gives its
+# own Retry Interval.
+#
+# bgp4rd dials m1, and its `retry: 2` is the first wait after a failed
+# dial, so r1 reports soon if m1 starts after it; RFC 7854 section 3.2's
+# 30 s without it. `sys_name` is how m1's API names the router.
+#
+# All three views are monitored. `post_policy` is each route as the
+# decision reads it, and `loc_rib` the best routes (RFC 9069). Both need
+# the table, which `originate:` builds. 10.5.1.0/24 is r1's own route,
+# in the Loc-RIB and in no peer's view; c1 has no VRP for it. Since r1
+# may send it to s1, `export.next_hops` names r1's address on that link.
+router_id: 10.255.0.1
+as: 65001
+
+neighbors:
+  # s1 dials.
+  - address: 10.0.14.2
+    as: 65004
+    description: s1
+    capabilities: [as4_byte, route_refresh]
+
+rpki:
+  caches: [{ address: 10.0.15.2, port: 323, preference: 1, retry: 2 }]
+  invalid: accept
+
+originate:
+  - prefixes: [10.5.1.0/24]
+
+export:
+  next_hops: { 1: 10.0.14.1 }
+
+bmp:
+  stations: [{ address: 10.0.16.2, port: 5000, retry: 2 }]
+  monitor: [pre_policy, post_policy, loc_rib]
+  sys_name: r1

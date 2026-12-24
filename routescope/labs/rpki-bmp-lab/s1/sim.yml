@@ -1,7 +1,8 @@
 # s1, a bgp4r-sim in AS 65004: the origin of the three prefixes whose
-# validation states the lab shows. gate.sh announces them through its
-# HTTP API to both routers at once, each with its own address as the
-# next hop, since no next_hop is given.
+# validation states the lab shows, and the peer both routers report to
+# m1. gate.sh announces its routes through its HTTP API to both routers
+# at once, each with s1's address on that link as the next hop, since no
+# next_hop is given.
 #
 # s1 has one link to each router, so it has no local_address: each
 # session leaves from the address on the link to its peer.
