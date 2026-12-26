@@ -194,6 +194,11 @@ module BGP
         # Which session each announced prefix went out on, per peer: the
         # address and the Neighbor that was the session then. See resend.
         @sent_on = {}
+        # What each peer was last sent for each announced prefix: the
+        # address and the announcement, without its prefixes and peer. A
+        # prefix announced again to one peer leaves the others with the
+        # older one, which @announced no longer has. See exact?.
+        @held = {}
         @lock = Mutex.new
         # Held around a command's send and what it records, and around a
         # resend, so the two never interleave. See resend.
@@ -402,14 +407,28 @@ module BGP
       # prefixes to say what was sent is exactly what the streaming
       # generator exists to avoid. `/api/sent`'s feeds carry the range
       # and the counts instead.
+      #
+      # **The rows carry everything `announce` was given**, so a program
+      # can show a route in a form and send it again unchanged
+      # (routescope docs/design/injectors-and-simulators.md). A key that
+      # was not given is nil, or an empty list: an absent MED is not 0.
+      # `exact` is false when a row is not the whole announcement, and
+      # sending it again would change something. See exact?.
       def announced
-        @lock.synchronize { @announced.dup }.collect { |prefix, body|
+        @lock.synchronize { @announced.collect { |prefix, body| [prefix, body, exact?(prefix, body)] } }
+             .collect { |prefix, body, exact|
           { :prefix     => prefix,
             :next_hop   => body['next_hop'],
             :as_path    => Array(body['as_path']).join(' '),
             :origin     => Daemon::Speaker::ORIGINS[body.fetch('origin', 0)],
             :med        => body['med'],
             :local_pref => body['local_pref'],
+            :communities          => Array(body['communities']),
+            :extended_communities => Array(body['extended_communities']),
+            :large_communities    => Array(body['large_communities']),
+            :as_path_literal      => body['as_path_literal'] == true,
+            :path_id    => body['path_id'],
+            :exact      => exact,
             :from       => @speaker.router_id,
             :peer       => body['peer'],
             :paths      => 1,
@@ -1210,8 +1229,31 @@ module BGP
           prefixes.each do |p|
             @announced[p.to_s] = body
             @sent_on[p.to_s] = sessions.dup
+            sessions.each_key { |address| hold(p.to_s, address, body) }
           end
         end
+      end
+
+      # Called with @lock held.
+      def hold(prefix, address, body)
+        (@held[prefix] ||= {})[address] = body.reject { |k, _| %w[prefixes peer].include?(k) }
+      end
+
+      # Whether `announced`'s row is the whole of what is announced for
+      # +prefix+: no peer holds another announcement of it, and the row
+      # can say each attribute. Called with @lock held.
+      #
+      # A peer whose session is down keeps what it was sent until it is
+      # back, so the answer errs towards false.
+      def exact?(prefix, body)
+        held = @held[prefix] || {}
+        now = body.reject { |k, _| %w[prefixes peer].include?(k) }
+        return false unless held.values.all? { |b| b == now }
+        return false if body['peer'] && held.keys.any? { |a| a != body['peer'].to_s }
+        # An empty list is an attribute sent empty, and the row reads the
+        # same as for one not sent.
+        lists = body.values_at('communities', 'extended_communities', 'large_communities').compact.collect { |l| Array(l) }
+        Array(body['as_path']).all?(Integer) && lists.none?(&:empty?) && lists.flatten.all?(String)
       end
 
       def forget(prefixes)
@@ -1222,6 +1264,7 @@ module BGP
       def drop(prefix)
         @announced.delete(prefix)
         @sent_on.delete(prefix)
+        @held.delete(prefix)
       end
 
       # A withdrawn generated range, forgotten by regenerating it, which
@@ -1291,6 +1334,8 @@ module BGP
       def resend_blocks(peer)
         session = peer.neighbor
         groups = @lock.synchronize {
+          # A new session starts with nothing, whatever the last one had.
+          @held.each { |prefix, held| held.delete(peer.address) unless @sent_on[prefix]&.fetch(peer.address, nil).equal?(session) }
           @announced.reject { |prefix, _body| @sent_on[prefix]&.fetch(peer.address, nil).equal?(session) }
                     .group_by { |_prefix, body| body }
         }
@@ -1301,7 +1346,10 @@ module BGP
           next if body['peer'] && body['peer'].to_s != peer.address
           prefixes = pairs.collect(&:first)
           send_block(peer, body.merge('prefixes' => prefixes), 'announce')
-          @lock.synchronize { prefixes.each { |p| (@sent_on[p] ||= {})[peer.address] = session } }
+          @lock.synchronize { prefixes.each { |p|
+            (@sent_on[p] ||= {})[peer.address] = session
+            hold(p, peer.address, body)
+          } }
           blocks += 1
         end
         blocks
@@ -1336,7 +1384,23 @@ module BGP
         unless v.nil? || v == true || v == false
           raise Refused, "as_path_literal must be true or false, got #{v.inspect}"
         end
+        NUMBERS.each { |key, (max, says)| number(block, key, max, says) }
         block
+      end
+
+      # The attributes that are one number, and the most each field holds
+      # (RFC 4271 section 4.3): ORIGIN one octet, the other two four.
+      # An ORIGIN of 3 or more is sent as asked, since a wrong value is
+      # what an injector is for. A number the field cannot hold went out
+      # as another one: a MED of -1 as 4294967295.
+      NUMBERS = { 'origin'     => [0xff, '0 igp, 1 egp or 2 incomplete'],
+                  'med'        => [0xffff_ffff, nil],
+                  'local_pref' => [0xffff_ffff, nil] }.freeze
+
+      def number(block, key, max, says)
+        v = block[key]
+        return if v.nil? || v.is_a?(Hash) || (v.is_a?(Integer) && v.between?(0, max))
+        raise Refused, "#{key} must be a number from 0 to #{max}#{" (#{says})" if says}, got #{v.inspect}"
       end
 
       # A `spec` given as a String is the name of one in the node file's

@@ -2786,7 +2786,13 @@ announced count there would call a list of what it sent a RIB.
 **`/api/sent`'s rows are what it announced by name**, in routescope's
 `bgp_routes` shape with `best` nil rather than false, since an injector
 runs no decision process and false would claim a comparison it never
-made. They are paged in the same envelope `show.routes` uses. A
+made. A row says everything the announcement was given: the three kinds of
+community, `as_path_literal` and `path_id` beside the rest, and nil or an
+empty list for what was not given. **`exact` says whether the row is the
+whole announcement**, so that sending it again changes nothing. It is false
+when peers hold different announcements of the prefix, since one is kept
+per prefix, and when an AS path or a community is not a plain value. They
+are paged in the same envelope `show.routes` uses. A
 generated range is **not** rows: it is one `feeds` record with its range
 and its counts, because listing a million prefixes to say what was sent
 is what the streaming generator exists to avoid.
