@@ -1,0 +1,110 @@
+# A guide: you do it, a step at a time, in routescope's Guides pane
+# (routescope docs/guides.md). inj1 and inj2 are told apart by their next
+# hops, 10.0.10.1 and 10.0.11.1, so no step sets one.
+name: Win the best path
+description: >-
+  Two neighbors in AS 65010 offer rtr the same prefix. You choose the
+  attributes, say which path will win, and rtr says why.
+
+start:
+  - name: inj1's session to rtr is Established
+    expect: { bgp_session: { node: rtr, peer: 10.0.10.1, state: established } }
+  - name: inj2's session to rtr is Established
+    expect: { bgp_session: { node: rtr, peer: 10.0.11.1, state: established } }
+  - name: rtr has no route to 10.50.0.0/24
+    expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, present: false } }
+
+steps:
+  - say: >-
+      Announce 10.50.0.0/24 from inj1, with a path, a MED and a community.
+      Leave Next hop empty, here and in every step: it is how the guide
+      tells inj1's path from inj2's.
+    ask: What AS path will rtr show, and what will r1, one AS further, show?
+    fill: { node: inj1, action: announce, prefixes: [10.50.0.0/24], as_path: [65020, 65030], med: 50, communities: ['65010:100'] }
+    open: { pane: rib, prefix: 10.50.0.0/24 }
+    check:
+      - name: rtr has inj1's path, 65010 in front, with MED 50
+        expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, next_hop: 10.0.10.1, as_path: 65010 65020 65030, med: 50 } }
+      - name: r1 has it with 65000 in front, and the community
+        expect: { bgp_prefix: { node: r1, prefix: 10.50.0.0/24, as_path: 65000 65010 65020 65030, community: '65010:100' } }
+    why: >-
+      Each router adds its own AS when it sends a route to another AS. The
+      MED stops at rtr: it is meant for the neighboring AS only (RFC 4271
+      5.1.4). The community went all the way.
+
+  - say: >-
+      Open Best path on rtr, and look at the paths it holds. There are two,
+      and only one of them came from an injector.
+    ask: Where does the other one come from, and why can it not win?
+    open: { pane: best, node: rtr, prefix: 10.50.0.0/24 }
+    check:
+      - name: rtr says inj1's is the only usable path
+        expect: { bgp_best: { node: rtr, prefix: 10.50.0.0/24, reason: only_route } }
+    why: >-
+      r1 sent the route back. rtr found its own AS, 65000, in the path, so
+      it dropped that one as a loop.
+
+  - say: Announce the same prefix and path from inj2, with a higher MED, 200.
+    ask: Which path will rtr choose, and at which step of the decision?
+    fill: { node: inj2, action: announce, prefixes: [10.50.0.0/24], as_path: [65020, 65030], med: 200 }
+    open: { pane: best, node: rtr, prefix: 10.50.0.0/24 }
+    check:
+      - name: rtr's best path is inj1's, next hop 10.0.10.1
+        expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, next_hop: 10.0.10.1 } }
+      - name: rtr decided at the MED step
+        expect: { bgp_best: { node: rtr, prefix: 10.50.0.0/24, reason: med } }
+    why: >-
+      Everything compared before the MED is equal. inj1 and inj2 are both in
+      AS 65010, so rtr compares their MEDs, and the lower one wins (RFC 4271
+      9.1.2.2 c).
+
+  - say: Change inj1's MED from 50 to 300, and announce it again.
+    ask: Who wins now? And will r1 still see the community 65010:100?
+    fill: { node: inj1, action: announce, prefixes: [10.50.0.0/24], as_path: [65020, 65030], med: 300, communities: ['65010:100'] }
+    open: { pane: best, node: rtr, prefix: 10.50.0.0/24 }
+    check:
+      - name: rtr's best path is inj2's, next hop 10.0.11.1
+        expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, next_hop: 10.0.11.1 } }
+      - name: rtr decided at the MED step
+        expect: { bgp_best: { node: rtr, prefix: 10.50.0.0/24, reason: med } }
+    why: >-
+      200 is now the lower MED. The community is gone from r1 on: rtr passes
+      on its best path only, and inj2's has no community.
+
+  - say: Make inj2's AS path one longer, with 65040 at its end.
+    ask: inj2 still has the lower MED. Is that enough?
+    fill: { node: inj2, action: announce, prefixes: [10.50.0.0/24], as_path: [65020, 65030, 65040], med: 200 }
+    open: { pane: best, node: rtr, prefix: 10.50.0.0/24 }
+    check:
+      - name: rtr's best path is inj1's again
+        expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, next_hop: 10.0.10.1 } }
+      - name: rtr decided on the length of the AS path
+        expect: { bgp_best: { node: rtr, prefix: 10.50.0.0/24, reason: as_path_length } }
+    why: >-
+      The length of the AS path is compared before the MED, so inj1 wins
+      with the worse MED.
+
+  - say: Withdraw 10.50.0.0/24 from inj1, with Withdraw in its list.
+    ask: What is left at rtr, and at r1?
+    open: { pane: inject, node: inj1 }
+    check:
+      - name: rtr's best path is inj2's, the longer one
+        expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, next_hop: 10.0.11.1, as_path: 65010 65020 65030 65040 } }
+      - name: r1 has the longer path too
+        expect: { bgp_prefix: { node: r1, prefix: 10.50.0.0/24, as_path: 65000 65010 65020 65030 65040 } }
+    why: >-
+      rtr kept inj2's path all along, though it had lost. With inj1's gone
+      it is the only one, and rtr sends it on.
+
+  - say: >-
+      Withdraw it from inj2 too. To go further first, give both the same path
+      and MED, and make inj1's origin incomplete: which step decides then?
+    open: { pane: inject, node: inj2 }
+    check:
+      - name: rtr has no route to 10.50.0.0/24
+        expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, present: false } }
+      - name: r1 has none either
+        expect: { bgp_prefix: { node: r1, prefix: 10.50.0.0/24, present: false } }
+    why: >-
+      Nobody announces it any more, and each router withdrew it from its
+      neighbors. The lab is as you found it.
