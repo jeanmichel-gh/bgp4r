@@ -436,6 +436,28 @@ class BGP_Sim_Injector_Test < Test::Unit::TestCase
     assert_equal(true, inj.announced.first[:exact], 'a withdrawal forgets who held what')
   end
 
+  # ---- numbers a field cannot hold -----------------------------------
+
+  def test_a_number_its_field_cannot_hold_is_refused_and_not_sent_as_another
+    { 'med' => [-1, 4_294_967_296, '50', 1.5], 'local_pref' => [-1, 4_294_967_296], 'origin' => [-1, 256, 'igp'] }.each do |key, bad|
+      bad.each do |v|
+        e = assert_raise(BGP::Sim::Injector::Refused, "#{key} #{v.inspect}") {
+          injector.act('announce', 'prefixes' => ['10.1.0.0/24'], key => v)
+        }
+        assert_match(/#{key} must be a number from 0 to/, e.message)
+        assert_equal(0, peer.sent.size)
+      end
+    end
+  end
+
+  # An ORIGIN no RFC defines fits its octet, so it is sent as asked.
+  def test_a_wrong_origin_that_fits_is_sent
+    inj = injector
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'origin' => 7, 'med' => 4_294_967_295)
+    assert_equal(1, peer.updates.size)
+    assert_nil(inj.announced.first[:origin], 'and the row has no name for it')
+  end
+
   # ---- fault ---------------------------------------------------------
 
   # The octets are Fault.update's, which lab/fault_matrix.rb sends too,

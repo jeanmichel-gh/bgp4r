@@ -1384,7 +1384,23 @@ module BGP
         unless v.nil? || v == true || v == false
           raise Refused, "as_path_literal must be true or false, got #{v.inspect}"
         end
+        NUMBERS.each { |key, (max, says)| number(block, key, max, says) }
         block
+      end
+
+      # The attributes that are one number, and the most each field holds
+      # (RFC 4271 section 4.3): ORIGIN one octet, the other two four.
+      # An ORIGIN of 3 or more is sent as asked, since a wrong value is
+      # what an injector is for. A number the field cannot hold went out
+      # as another one: a MED of -1 as 4294967295.
+      NUMBERS = { 'origin'     => [0xff, '0 igp, 1 egp or 2 incomplete'],
+                  'med'        => [0xffff_ffff, nil],
+                  'local_pref' => [0xffff_ffff, nil] }.freeze
+
+      def number(block, key, max, says)
+        v = block[key]
+        return if v.nil? || v.is_a?(Hash) || (v.is_a?(Integer) && v.between?(0, max))
+        raise Refused, "#{key} must be a number from 0 to #{max}#{" (#{says})" if says}, got #{v.inspect}"
       end
 
       # A `spec` given as a String is the name of one in the node file's
