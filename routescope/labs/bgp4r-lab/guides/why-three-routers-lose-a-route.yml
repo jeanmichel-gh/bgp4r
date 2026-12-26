@@ -1,0 +1,96 @@
+# A guide: you do it, a step at a time, in routescope's Guides pane
+# (routescope docs/guides.md). Only inj1 announces.
+name: Why three routers lose a route
+description: >-
+  g1 has the prefix, and r1 does not. Is something broken? Find out who
+  dropped it, and why.
+
+start:
+  - name: rtr's session to r1 is Established
+    expect: { bgp_session: { node: rtr, peer: 10.0.20.2, state: established } }
+  - name: rtr's session to g1 is Established
+    expect: { bgp_session: { node: rtr, peer: 10.0.21.2, state: established } }
+  - name: rtr has no route to 10.50.0.0/24
+    expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, present: false } }
+
+steps:
+  - say: Announce 10.50.0.0/24 from inj1, with AS path 65020.
+    ask: Which routers will have it?
+    fill: { node: inj1, action: announce, prefixes: [10.50.0.0/24], as_path: [65020] }
+    open: { pane: rib, prefix: 10.50.0.0/24 }
+    check:
+      - name: rtr has it
+        expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, present: true } }
+      - name: g1 has it
+        expect: { bgp_prefix: { node: g1, prefix: 10.50.0.0/24, present: true } }
+      - name: r1 has it
+        expect: { bgp_prefix: { node: r1, prefix: 10.50.0.0/24, present: true } }
+      - name: r2 has it
+        expect: { bgp_prefix: { node: r2, prefix: 10.50.0.0/24, present: true } }
+      - name: r3 has it
+        expect: { bgp_prefix: { node: r3, prefix: 10.50.0.0/24, present: true } }
+    why: All five. rtr passes it to r1 and g1, and r1 to r2 and r3.
+
+  - say: Change the AS path to 65020 65001, and announce it again.
+    ask: The path is one AS longer. Does that matter to anyone?
+    fill: { node: inj1, action: announce, prefixes: [10.50.0.0/24], as_path: [65020, 65001] }
+    open: { pane: rib, prefix: 10.50.0.0/24 }
+    check:
+      - name: rtr keeps it, with the new path
+        expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, as_path: 65010 65020 65001 } }
+      - name: g1 keeps it
+        expect: { bgp_prefix: { node: g1, prefix: 10.50.0.0/24, as_path: 65000 65010 65020 65001 } }
+      - name: r1 has lost it
+        expect: { bgp_prefix: { node: r1, prefix: 10.50.0.0/24, present: false } }
+      - name: r2 has lost it
+        expect: { bgp_prefix: { node: r2, prefix: 10.50.0.0/24, present: false } }
+      - name: r3 has lost it
+        expect: { bgp_prefix: { node: r3, prefix: 10.50.0.0/24, present: false } }
+    why: Three routers lost it, and nothing is broken. The next steps find out why.
+
+  - say: >-
+      Ask the sender first. In BGP · Peers, find the row of rtr and r1, and
+      press Out on rtr's end: what rtr sends to r1.
+    ask: Is 10.50.0.0/24 there?
+    open: { pane: peers }
+    why: >-
+      It is, with AS path 65000 65010 65020 65001. rtr does send it, so the
+      sender is not at fault. r1 received it, and dropped it.
+
+  - say: >-
+      Then ask why the receiver dropped it. Find r1's AS on the map, and
+      look for it in the path that rtr sent.
+    ask: And why did r2 and r3 lose it? They are not next to rtr.
+    open: { pane: rib, prefix: 10.50.0.0/24 }
+    why: >-
+      r1 is AS 65001, and 65001 is in the path already. A router drops a
+      path that holds its own AS: it looks like a loop (RFC 4271 9.1.2). r2
+      and r3 never hear of it, since r1 is where it came in.
+
+  - say: Change the path to 65020 65002. g1 is AS 65002.
+    ask: Say who has it, and who does not, before you press Announce.
+    fill: { node: inj1, action: announce, prefixes: [10.50.0.0/24], as_path: [65020, 65002] }
+    open: { pane: rib, prefix: 10.50.0.0/24 }
+    check:
+      - name: r1 has it again
+        expect: { bgp_prefix: { node: r1, prefix: 10.50.0.0/24, as_path: 65000 65010 65020 65002 } }
+      - name: r3 has it again
+        expect: { bgp_prefix: { node: r3, prefix: 10.50.0.0/24, present: true } }
+      - name: g1 has lost it
+        expect: { bgp_prefix: { node: g1, prefix: 10.50.0.0/24, present: false } }
+    why: >-
+      Now g1 finds its own AS in the path. An operator does this on purpose,
+      to keep a prefix away from one AS: it is called AS path poisoning.
+
+  - say: Withdraw 10.50.0.0/24 from inj1, with Withdraw in its list.
+    open: { pane: inject, node: inj1 }
+    check:
+      - name: rtr has no route to 10.50.0.0/24
+        expect: { bgp_prefix: { node: rtr, prefix: 10.50.0.0/24, present: false } }
+      - name: r1 has none either
+        expect: { bgp_prefix: { node: r1, prefix: 10.50.0.0/24, present: false } }
+      - name: nor has g1
+        expect: { bgp_prefix: { node: g1, prefix: 10.50.0.0/24, present: false } }
+    why: >-
+      The lab is as you found it. To find a missing route, ask the sender
+      what it sent, then ask why the receiver dropped it.
