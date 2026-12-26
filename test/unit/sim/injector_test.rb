@@ -385,6 +385,57 @@ class BGP_Sim_Injector_Test < Test::Unit::TestCase
     assert_equal([1, 2], peer.updates.collect { |u| u.path_attribute[:multi_exit_disc].to_i }.sort)
   end
 
+  # ---- what was announced, whole -------------------------------------
+
+  # A program shows a row in a form and sends it back unchanged, so a row
+  # says everything announce was given, and what was not given stays
+  # absent: a MED that was not sent is not a MED of 0.
+  def test_a_row_says_everything_the_announcement_was_given
+    inj = injector
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'as_path' => [65_020], 'as_path_literal' => true, 'med' => 0,
+                        'communities' => ['65001:7'], 'extended_communities' => ['route_target:65001:7'],
+                        'large_communities' => ['65001:7:7'], 'path_id' => 3)
+    inj.act('announce', 'prefixes' => ['10.2.0.0/24'])
+    full, bare = inj.announced
+    assert_equal([0, ['65001:7'], ['route_target:65001:7'], ['65001:7:7'], true, 3, true],
+                 full.values_at(:med, :communities, :extended_communities, :large_communities, :as_path_literal, :path_id, :exact))
+    assert_equal([nil, nil, nil, [], [], [], false, nil, true],
+                 bare.values_at(:med, :next_hop, :local_pref, :communities, :extended_communities, :large_communities,
+                                :as_path_literal, :path_id, :exact))
+  end
+
+  # One announcement is kept per prefix. Announced to all and then to one
+  # peer with another MED, the other peer still holds the first, which is
+  # no longer in the record: the row must not pass for the whole of it.
+  def test_a_row_is_not_exact_while_peers_hold_different_announcements
+    inj = injector({}, [FakePeer.new('10.0.10.2', 65_000, 65_001), FakePeer.new('10.0.11.2', 65_000, 65_001)])
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'med' => 1)
+    assert_equal(true, inj.announced.first[:exact])
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'med' => 2, 'peer' => '10.0.11.2')
+    assert_equal(false, inj.announced.first[:exact], '10.0.10.2 still holds a MED of 1')
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'med' => 2)
+    assert_equal(true, inj.announced.first[:exact], 'every peer has the same one again')
+  end
+
+  # EXTENDED_COMMUNITIES sent with nothing in it reads in a row as one
+  # that was not sent. An empty COMMUNITIES is refused by the library.
+  def test_a_row_that_cannot_say_an_attribute_is_not_exact
+    inj = injector
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'extended_communities' => [])
+    assert_equal(false, inj.announced.first[:exact])
+  end
+
+  # The same attributes on both, but the row says one peer.
+  def test_a_row_aimed_at_one_peer_is_not_exact_while_another_holds_the_prefix
+    inj = injector({}, [FakePeer.new('10.0.10.2', 65_000, 65_001), FakePeer.new('10.0.11.2', 65_000, 65_001)])
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'med' => 1)
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'med' => 1, 'peer' => '10.0.11.2')
+    assert_equal(false, inj.announced.first[:exact])
+    inj.act('withdraw', 'prefixes' => ['10.1.0.0/24'])
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'med' => 1, 'peer' => '10.0.11.2')
+    assert_equal(true, inj.announced.first[:exact], 'a withdrawal forgets who held what')
+  end
+
   # ---- fault ---------------------------------------------------------
 
   # The octets are Fault.update's, which lab/fault_matrix.rb sends too,
@@ -1203,6 +1254,19 @@ class BGP_Sim_Injector_Test < Test::Unit::TestCase
     inj.speaker.session_established(peer.reconnect)
     assert_equal(1, peer.updates.size)
     assert_equal(2, peer.updates.first.path_attribute[:multi_exit_disc].to_i)
+  end
+
+  # A peer that comes back holds nothing of its last session, and gets
+  # the one announcement on record: the row is the whole of it again.
+  def test_a_new_session_ends_what_the_last_one_held
+    two = [FakePeer.new('10.0.10.2', 65_000, 65_001), FakePeer.new('10.0.11.2', 65_000, 65_001)]
+    inj = injector({}, two)
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'med' => 1)
+    inj.act('announce', 'prefixes' => ['10.1.0.0/24'], 'med' => 2, 'peer' => '10.0.11.2')
+    assert_equal(false, inj.announced.first[:exact])
+    two[0].define_singleton_method(:neighbor) { @again ||= Object.new }
+    inj.send(:resend, two[0])
+    assert_equal(true, inj.announced.first[:exact])
   end
 
   # A listener must not be able to kill the session it is listening to,
