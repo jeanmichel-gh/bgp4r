@@ -1,3 +1,6 @@
+=== Unreleased
+* The license is BSD 2-Clause. It was the GPL, or Ruby's old conditions
+
 === 0.0.18
 * Bug fixes
   fix open message encoding when asn > 0xffff

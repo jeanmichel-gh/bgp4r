@@ -3,6 +3,7 @@ require File.expand_path('bgp/version', __dir__)
 Gem::Specification.new do |s|
   s.name = "bgp4r"
   s.version = BGP::VERSION
+  s.license = "BSD-2-Clause"
   s.email = "jesnault@gmail.com"
   s.authors = ["Jean-Michel Esnault"]
   s.date = "2014-10-23"
