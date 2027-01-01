@@ -235,6 +235,5 @@ ruby test/run_feature.rb evpn --unit     # its unit tests
 
 ## License
 
-bgp4r is free software. You may use it under the GPL, version 3 or
-later ([`COPYING`](COPYING)), or under the conditions in
+bgp4r is free software, under the 2-clause BSD license:
 [`LICENSE.txt`](LICENSE.txt).
